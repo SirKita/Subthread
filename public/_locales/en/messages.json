@@ -143,6 +143,10 @@
     "message": "Clear history for this conversation",
     "description": "Full-width button under the history list that deletes every saved thread of the current conversation."
   },
+  "historySaveFailed": {
+    "message": "History is full — this thread wasn't saved",
+    "description": "Small notice under an answer when the side thread could not be stored because the extension's local storage is full. The answer itself stays visible. Keep short."
+  },
 
   "timeJustNow": {
     "message": "just now",

@@ -362,6 +362,14 @@
   }
 }
 
+/* The thread could not be saved (storage full): one muted line that blocks nothing. */
+.st-notice {
+  margin-top: 8px;
+  font-size: 12px;
+  opacity: 0.75;
+  user-select: none;
+}
+
 /* Web search: label beside the dots while searching; cited domains under an answer. */
 .st-searching {
   margin-left: 6px;

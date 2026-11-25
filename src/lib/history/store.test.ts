@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { limitStorage, storedBytes } from '../../../tests/quota';
 import type { ExtractedContext } from '../context/adapter';
 import {
   clearAll,
@@ -148,5 +149,108 @@ describe('history store', () => {
     }
     expect(storedTotal).toBe(MAX_THREADS_TOTAL);
     expect(await indexEntries()).toHaveLength(MAX_THREADS_TOTAL);
+  });
+});
+
+describe('history store when chrome.storage.local is full', () => {
+  let quota: ReturnType<typeof limitStorage> | null = null;
+
+  /** Fill the store, then leave room for less than one more thread. */
+  async function fillAndLimit(count: number, conversationOf: (i: number) => string) {
+    for (let i = 0; i < count; i++) {
+      await saveThread(
+        makeThread({ id: `t${i}`, conversationId: conversationOf(i), updatedAt: i }),
+      );
+    }
+    const used = storedBytes(await chrome.storage.local.get(null));
+    quota = limitStorage(used + 50);
+    return quota;
+  }
+
+  async function storedIds(...conversationIds: string[]): Promise<string[]> {
+    const ids: string[] = [];
+    for (const id of conversationIds) ids.push(...(await listThreads(id)).map((t) => t.id));
+    return ids.sort();
+  }
+
+  afterEach(() => {
+    quota?.restore();
+    quota = null;
+  });
+
+  it('resolves true on an ordinary save', async () => {
+    expect(await saveThread(makeThread({ id: 't1' }))).toBe(true);
+  });
+
+  it('evicts the oldest 10% of all threads and retries when a write is rejected', async () => {
+    const limit = await fillAndLimit(20, (i) => (i % 2 === 0 ? 'conv-a' : 'conv-b'));
+
+    const stored = await saveThread(makeThread({ id: 'new', updatedAt: 100 }));
+
+    expect(stored).toBe(true);
+    expect(limit.rejected()).toBe(1);
+    // ceil(10% of 20) = 2: the two oldest go, one from each conversation.
+    const ids = await storedIds('conv-a', 'conv-b');
+    expect(ids).toHaveLength(19);
+    expect(ids).toContain('new');
+    expect(ids).not.toContain('t0');
+    expect(ids).not.toContain('t1');
+    expect(ids).toContain('t2');
+    // The index matches what is stored.
+    expect(await countAll()).toBe(19);
+    expect((await indexEntries()).map((entry) => entry.id).sort()).toEqual(ids);
+  });
+
+  it('resolves false, without throwing, when the retry is rejected too', async () => {
+    const limit = await fillAndLimit(20, () => 'conv-a');
+    const tooBig = makeThread({
+      id: 'too-big',
+      updatedAt: 100,
+      exchanges: [{ question: undefined, answer: 'x'.repeat(100_000) }],
+    });
+
+    await expect(saveThread(tooBig)).resolves.toBe(false);
+
+    expect(limit.rejected()).toBe(2); // the first try and the single retry
+    // Only the oldest 10% were given up; the rest is intact and still indexed.
+    const ids = await storedIds('conv-a');
+    expect(ids).toHaveLength(18);
+    expect(ids).not.toContain('too-big');
+    expect(ids).not.toContain('t0');
+    expect(ids).not.toContain('t1');
+    expect(await countAll()).toBe(18);
+    expect((await indexEntries()).map((entry) => entry.id).sort()).toEqual(ids);
+  });
+
+  it('never evicts the thread it is saving', async () => {
+    const limit = await fillAndLimit(10, () => 'conv-a');
+    // t0 is the oldest thread; a longer version of it no longer fits.
+    const longer = makeThread({
+      id: 't0',
+      updatedAt: 100,
+      exchanges: [
+        { question: undefined, answer: 'an answer' },
+        { question: 'more?', answer: 'y'.repeat(200) },
+      ],
+    });
+
+    expect(await saveThread(longer)).toBe(true);
+
+    expect(limit.rejected()).toBe(1);
+    const threads = await listThreads('conv-a');
+    expect(threads).toHaveLength(9);
+    expect(threads[0]!.id).toBe('t0');
+    expect(threads[0]!.exchanges).toHaveLength(2);
+    expect(threads.map((t) => t.id)).not.toContain('t1'); // the oldest other thread went
+  });
+
+  it('resolves false when nothing is stored yet and the thread alone does not fit', async () => {
+    quota = limitStorage(10);
+
+    expect(await saveThread(makeThread({ id: 't1' }))).toBe(false);
+
+    expect(quota.rejected()).toBe(2);
+    expect(await listThreads('conv-a')).toEqual([]);
+    expect(await countAll()).toBe(0);
   });
 });

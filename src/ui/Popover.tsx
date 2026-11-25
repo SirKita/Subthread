@@ -60,6 +60,8 @@ export function Popover({
   // True between a "searching" event and the next text delta (or done/error).
   const [searching, setSearching] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  // True while the latest save of this thread failed (storage full even after eviction).
+  const [saveFailed, setSaveFailed] = useState(false);
   const abortRef = useRef<(() => void) | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -152,7 +154,8 @@ export function Popover({
       ctx,
       exchanges,
     };
-    void saveThread(saved);
+    // A failed save only raises the notice; the thread on screen is never touched.
+    void saveThread(saved).then((stored) => setSaveFailed(!stored));
   }, [status]);
 
   const openSavedThread = (saved: SavedThread): void => {
@@ -167,6 +170,7 @@ export function Popover({
     setAnchor(null); // the original selection is gone — use the edge fallback
     setDragPos(null); // new position context: forget any drag
     setError(null);
+    setSaveFailed(false);
     setStatus('done');
     setView('thread');
   };
@@ -409,6 +413,12 @@ export function Popover({
                 )}
               </div>
             ))}
+
+            {saveFailed && (
+              <div class="st-notice" role="status">
+                {t('historySaveFailed')}
+              </div>
+            )}
 
             {(status === 'waiting' || searching) && (
               <div

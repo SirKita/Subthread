@@ -15,6 +15,8 @@ export interface SavedThread {
 
 export const MAX_THREADS_PER_CONVERSATION = 50;
 export const MAX_THREADS_TOTAL = 300;
+/** Share of all saved threads (oldest first) dropped to make room when a write is rejected. */
+export const QUOTA_EVICT_FRACTION = 0.1;
 
 // Layout: one key per conversation ("history:<conversationId>" -> SavedThread[])
 // plus a flat index ("history:index" -> IndexEntry[]) so global eviction never
@@ -30,8 +32,31 @@ interface IndexEntry {
 
 const keyFor = (conversationId: string): string => KEY_PREFIX + conversationId;
 
-/** Upsert by id; enforces the per-conversation and global caps. */
-export async function saveThread(thread: SavedThread): Promise<void> {
+/**
+ * Upsert by id; enforces the per-conversation and global caps. Never rejects. When a write
+ * fails (chrome.storage.local is at its quota) the oldest QUOTA_EVICT_FRACTION of all threads
+ * is evicted through the index and the save is retried once. Resolves true when the thread is
+ * stored, false when it still could not be; the caller tells the user.
+ *
+ * A failure between the two writes can leave a thread stored but not indexed. That is benign:
+ * the next save of the thread repairs the index, and clearAll enumerates real keys.
+ */
+export async function saveThread(thread: SavedThread): Promise<boolean> {
+  try {
+    await persist(thread);
+    return true;
+  } catch {
+    try {
+      await evictOldest(QUOTA_EVICT_FRACTION, thread);
+      await persist(thread);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function persist(thread: SavedThread): Promise<void> {
   const threads = await readConversation(thread.conversationId);
   const next = [thread, ...threads.filter((t) => t.id !== thread.id)];
   next.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -52,19 +77,40 @@ export async function saveThread(thread: SavedThread): Promise<void> {
     index.sort((a, b) => b.updatedAt - a.updatedAt);
     const overflow = index.slice(MAX_THREADS_TOTAL);
     index = index.slice(0, MAX_THREADS_TOTAL);
-    const byConversation = new Map<string, Set<string>>();
-    for (const entry of overflow) {
-      const ids = byConversation.get(entry.conversationId) ?? new Set<string>();
-      ids.add(entry.id);
-      byConversation.set(entry.conversationId, ids);
-    }
-    for (const [conversationId, ids] of byConversation) {
-      const remaining = (await readConversation(conversationId)).filter((t) => !ids.has(t.id));
-      await writeConversation(conversationId, remaining);
-    }
+    await removeFromConversations(overflow);
   }
 
   await writeIndex(index);
+}
+
+/**
+ * Make room: drop the oldest `fraction` of all threads by updatedAt (at least one), across
+ * conversations. The thread being saved is never a victim, so a failed update keeps its
+ * previous version. Every write here shrinks what is stored, so it fits under a full quota.
+ */
+async function evictOldest(fraction: number, saving: SavedThread): Promise<void> {
+  const index = (await readIndex()).sort((a, b) => a.updatedAt - b.updatedAt);
+  const isSaving = (entry: IndexEntry): boolean =>
+    entry.conversationId === saving.conversationId && entry.id === saving.id;
+  const count = Math.ceil(index.length * fraction);
+  const victims = index.filter((entry) => !isSaving(entry)).slice(0, Math.max(1, count));
+  if (victims.length === 0) return;
+  await removeFromConversations(victims);
+  await writeIndex(index.filter((entry) => !victims.includes(entry)));
+}
+
+/** Delete the threads behind these index entries from their conversations (not from the index). */
+async function removeFromConversations(entries: IndexEntry[]): Promise<void> {
+  const byConversation = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const ids = byConversation.get(entry.conversationId) ?? new Set<string>();
+    ids.add(entry.id);
+    byConversation.set(entry.conversationId, ids);
+  }
+  for (const [conversationId, ids] of byConversation) {
+    const remaining = (await readConversation(conversationId)).filter((t) => !ids.has(t.id));
+    await writeConversation(conversationId, remaining);
+  }
 }
 
 /** Threads for one conversation, newest updatedAt first. */

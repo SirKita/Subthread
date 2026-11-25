@@ -44,6 +44,9 @@
   "historyEmpty": { "message": "Noch keine Nebenfragen in dieser Unterhaltung." },
   "historyDelete": { "message": "Löschen" },
   "historyClearConversation": { "message": "Diesen Verlauf löschen" },
+  "historySaveFailed": {
+    "message": "Verlauf ist voll – diese Nebenfrage wurde nicht gespeichert"
+  },
 
   "timeJustNow": { "message": "gerade eben" },
   "timeMinutesAgo": { "message": "vor $1 Min." },
