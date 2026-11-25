@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { streamMessage, type StreamEvent, type StreamParams } from './claude-client';
+import {
+  streamMessage,
+  type Block,
+  type ChatMessage,
+  type StreamEvent,
+  type StreamParams,
+} from './claude-client';
 import { ApiError } from './errors';
 
 const encoder = new TextEncoder();
@@ -239,5 +245,152 @@ describe('streamMessage', () => {
     }
 
     expect(received).toEqual(['Hel']); // no further events, no throw
+  });
+});
+
+describe('streamMessage message content', () => {
+  function stubOk(events: Array<{ event: string; data: unknown }> = happyEvents) {
+    const fetchMock = vi.fn(async () => new Response(sseBody(events), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  function sentBody(fetchMock: ReturnType<typeof vi.fn>): string {
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    return init.body as string;
+  }
+
+  it('serializes string content byte for byte as 1.1.0 did', async () => {
+    const fetchMock = stubOk();
+
+    await collect({
+      ...baseParams(),
+      messages: [
+        { role: 'user', content: 'Say hello.' },
+        { role: 'assistant', content: 'Hello.' },
+        { role: 'user', content: 'Again — "quoted" ünïcode\n' },
+      ],
+      webSearch: true,
+    });
+
+    // Pinned against the 1.1.0 client (tag v1.1.0) before content blocks were added.
+    expect(sentBody(fetchMock)).toBe(
+      '{"model":"claude-haiku-5-5","messages":[{"role":"user","content":"Say hello."},' +
+        '{"role":"assistant","content":"Hello."},' +
+        '{"role":"user","content":"Again — \\"quoted\\" ünïcode\\n"}],' +
+        '"max_tokens":64,"stream":true,"output_config":{"effort":"low"},' +
+        '"system":"You are a test.",' +
+        '"tools":[{"type":"web_search_20250305","name":"web_search","max_uses":3}]}',
+    );
+  });
+
+  it('passes content blocks through to the request body unchanged', async () => {
+    const fetchMock = stubOk();
+    const context: Block[] = [
+      { type: 'text', text: 'Page 3 of the document.', cache_control: { type: 'ephemeral' } },
+      {
+        type: 'image',
+        source: { type: 'base64', media_type: 'image/webp', data: 'UklGRiQAAABXRUJQ' },
+      },
+      { type: 'text', text: 'What does the figure show?' },
+    ];
+    const messages: ChatMessage[] = [
+      { role: 'user', content: context },
+      { role: 'assistant', content: 'An earlier answer.' },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' },
+            cache_control: { type: 'ephemeral' },
+          },
+          { type: 'text', text: 'And this one?' },
+        ],
+      },
+    ];
+
+    await collect({ ...baseParams(), messages });
+
+    const body = sentBody(fetchMock);
+    expect((JSON.parse(body) as { messages: unknown }).messages).toEqual(messages);
+    // Same bytes in the same key order: nothing is rewritten on the way out.
+    expect(body).toContain(`"messages":${JSON.stringify(messages)},`);
+  });
+
+  it('carries cache usage on done when the API returns it', async () => {
+    stubOk([
+      {
+        event: 'message_start',
+        data: {
+          type: 'message_start',
+          message: {
+            usage: {
+              input_tokens: 30,
+              output_tokens: 1,
+              cache_creation_input_tokens: 1200,
+              cache_read_input_tokens: 0,
+            },
+          },
+        },
+      },
+      ...happyEvents.slice(1),
+    ]);
+
+    const events = await collect();
+    expect(events.at(-1)).toEqual({
+      type: 'done',
+      usage: {
+        input_tokens: 30,
+        output_tokens: 5,
+        cache_creation_input_tokens: 1200,
+        cache_read_input_tokens: 0,
+      },
+      sources: [],
+    });
+  });
+
+  it('takes cache usage from message_delta when it is reported there', async () => {
+    stubOk([
+      ...happyEvents.slice(0, 5),
+      {
+        event: 'message_delta',
+        data: {
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn' },
+          usage: { output_tokens: 7, cache_read_input_tokens: 900 },
+        },
+      },
+      { event: 'message_stop', data: { type: 'message_stop' } },
+    ]);
+
+    const events = await collect();
+    expect(events.at(-1)).toEqual({
+      type: 'done',
+      usage: { input_tokens: 12, output_tokens: 7, cache_read_input_tokens: 900 },
+      sources: [],
+    });
+  });
+
+  it('leaves the cache fields off when the API omits them or sends null', async () => {
+    stubOk([
+      {
+        event: 'message_start',
+        data: {
+          type: 'message_start',
+          message: {
+            usage: { input_tokens: 12, output_tokens: 1, cache_creation_input_tokens: null },
+          },
+        },
+      },
+      ...happyEvents.slice(1),
+    ]);
+
+    const done = (await collect()).at(-1);
+    expect(done?.type).toBe('done');
+    expect(Object.keys((done as { usage: object }).usage).sort()).toEqual([
+      'input_tokens',
+      'output_tokens',
+    ]);
   });
 });

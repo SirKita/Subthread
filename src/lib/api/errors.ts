@@ -27,6 +27,8 @@ export function apiErrorFromResponse(status: number, body: string): ApiError {
   // the request is rejected up front, so nothing was streamed).
   if (status === 400 && WEB_SEARCH_REJECTED.test(body))
     return new ApiError('unknown', t('errorWebSearchUnavailable'), status);
+  // The request body is over the API's size limit (a large image or a very long selection).
+  if (status === 413) return new ApiError('unknown', t('errorSelectionTooLarge'), status);
   if (status >= 500) return new ApiError('server', message, status);
   return new ApiError('unknown', message, status);
 }

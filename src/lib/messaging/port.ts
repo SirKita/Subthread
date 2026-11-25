@@ -1,7 +1,7 @@
-import type { Source, StreamParams } from '../api/claude-client';
+import type { Source } from '../api/claude-client';
 import { t } from '../i18n';
 import { PORT_NAME } from './protocol';
-import type { AskMessage, BackgroundToContent, ErrorMessage } from './protocol';
+import type { AskMessage, AskRequest, BackgroundToContent, ErrorMessage } from './protocol';
 
 export interface StreamCallbacks {
   onDelta(text: string): void;
@@ -16,10 +16,7 @@ export interface StreamCallbacks {
  * Returns an abort function; aborting cancels the request in the background.
  * After done/error/abort the port is closed and no further callbacks fire.
  */
-export function streamAsk(
-  request: { system: string; messages: StreamParams['messages']; maxTokens: number },
-  callbacks: StreamCallbacks,
-): () => void {
+export function streamAsk(request: AskRequest, callbacks: StreamCallbacks): () => void {
   const requestId = crypto.randomUUID();
   const port = chrome.runtime.connect({ name: PORT_NAME });
   let settled = false;

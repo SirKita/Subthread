@@ -2,11 +2,44 @@ import { t } from '../i18n';
 import { ApiError, apiErrorFromResponse, toApiError } from './errors';
 import { parseSse } from './sse';
 
+/**
+ * One part of a message's content. `cache_control` marks the end of a cacheable prefix. There
+ * is no document block on purpose: we send extracted text and images, never PDF files.
+ */
+export type Block =
+  | { type: 'text'; text: string; cache_control?: { type: 'ephemeral' } }
+  | {
+      type: 'image';
+      source: {
+        type: 'base64';
+        media_type: 'image/png' | 'image/jpeg' | 'image/webp';
+        data: string;
+      };
+      cache_control?: { type: 'ephemeral' };
+    };
+
+/** A plain string (serialized exactly as before blocks existed) or a list of blocks. */
+export type MessageContent = string | Block[];
+
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: MessageContent;
+}
+
+/** Token counts for one answer. The cache fields are present only when the API reports them. */
+export interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+}
+
 export interface StreamParams {
   apiKey: string;
   model: string;
   system: string;
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  /** Passed into the request body as given: string content and blocks are never rewritten. */
+  messages: ChatMessage[];
   maxTokens: number;
   /** Offer the server-side web search tool (at most WEB_SEARCH_MAX_USES searches per answer). */
   webSearch?: boolean;
@@ -23,7 +56,7 @@ export type StreamEvent =
   | { type: 'text'; text: string }
   /** The model started a web search (may repeat within one answer). */
   | { type: 'searching' }
-  | { type: 'done'; usage?: { input_tokens: number; output_tokens: number }; sources: Source[] };
+  | { type: 'done'; usage?: Usage; sources: Source[] };
 
 const API_URL = 'https://api.anthropic.com/v1/messages';
 const API_VERSION = '2023-06-01';
@@ -44,19 +77,27 @@ export const WEB_SEARCH_TOOL = {
   max_uses: WEB_SEARCH_MAX_USES,
 } as const;
 
+interface ApiUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_creation_input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+}
+
 interface MessagesApiSsePayload {
   type?: string;
-  message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+  message?: { usage?: ApiUsage };
   content_block?: { type?: string; name?: string; citations?: unknown };
   delta?: { type?: string; text?: string; citation?: unknown; stop_reason?: string };
-  usage?: { output_tokens?: number };
+  usage?: ApiUsage;
   error?: { type?: string; message?: string };
 }
 
 /**
  * Stream one message from the Anthropic Messages API.
  * Yields "text" for each text delta, "searching" when a server tool call starts, and a final
- * "done" with usage and the cited sources. Stream events this code does not know are ignored
+ * "done" with usage (including prompt-cache counters when the API reports them) and the cited
+ * sources. Stream events this code does not know are ignored
  * (the API adds event, block and delta types over time); a web search error result (for
  * example max_uses_exceeded) is just another ignored block, and the text that follows is the
  * answer. Throws ApiError on HTTP/network errors; an abort ends iteration silently.
@@ -105,7 +146,7 @@ export async function* streamMessage(
     throw new ApiError('unknown', t('errorNoBody'));
   }
 
-  let usage: { input_tokens: number; output_tokens: number } | undefined;
+  let usage: Usage | undefined;
   const sources = new Map<string, Source>();
   const addSource = (citation: unknown): void => {
     const source = sourceFromCitation(citation);
@@ -124,10 +165,13 @@ export async function* streamMessage(
 
       switch (payload.type) {
         case 'message_start':
-          usage = {
-            input_tokens: payload.message?.usage?.input_tokens ?? 0,
-            output_tokens: payload.message?.usage?.output_tokens ?? 0,
-          };
+          usage = withCacheUsage(
+            {
+              input_tokens: payload.message?.usage?.input_tokens ?? 0,
+              output_tokens: payload.message?.usage?.output_tokens ?? 0,
+            },
+            payload.message?.usage,
+          );
           break;
         case 'content_block_start': {
           const block = payload.content_block;
@@ -152,10 +196,14 @@ export async function* streamMessage(
         }
         case 'message_delta':
           if (typeof payload.usage?.output_tokens === 'number') {
-            usage = {
-              input_tokens: usage?.input_tokens ?? 0,
-              output_tokens: payload.usage.output_tokens,
-            };
+            usage = withCacheUsage(
+              {
+                ...usage,
+                input_tokens: usage?.input_tokens ?? 0,
+                output_tokens: payload.usage.output_tokens,
+              },
+              payload.usage,
+            );
           }
           break;
         case 'message_stop':
@@ -178,6 +226,21 @@ export async function* streamMessage(
     // Stop the download if iteration ended before the stream was fully consumed.
     await response.body.cancel().catch(() => {});
   }
+}
+
+/**
+ * Copy the prompt-cache counters the API reported onto `base`. A field the API did not send
+ * (or sent as null) stays absent, so usage without caching keeps its two-field shape.
+ */
+function withCacheUsage(base: Usage, reported: ApiUsage | undefined): Usage {
+  const next: Usage = { ...base };
+  if (typeof reported?.cache_creation_input_tokens === 'number') {
+    next.cache_creation_input_tokens = reported.cache_creation_input_tokens;
+  }
+  if (typeof reported?.cache_read_input_tokens === 'number') {
+    next.cache_read_input_tokens = reported.cache_read_input_tokens;
+  }
+  return next;
 }
 
 /** A citation with a URL (web_search_result_location today) becomes a Source; anything else is skipped. */

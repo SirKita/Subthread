@@ -120,6 +120,60 @@ describe('handleAsk', () => {
     });
   });
 
+  it('forwards content blocks to the API unchanged', async () => {
+    await setSettings({ apiKey: 'sk-ant-test', webSearch: false });
+    const fetchMock = stubFetch(TEXT_ONLY);
+    const messages: AskMessage['messages'] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Context', cache_control: { type: 'ephemeral' } },
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' },
+          },
+          { type: 'text', text: 'Question' },
+        ],
+      },
+    ];
+
+    await handleAsk({ ...ASK, messages }, () => {}, new Map());
+
+    expect(requestBody(fetchMock).messages).toEqual(messages);
+  });
+
+  it('relays cache usage on done', async () => {
+    await setSettings({ apiKey: 'sk-ant-test', webSearch: false });
+    stubFetch([
+      {
+        type: 'message_start',
+        message: {
+          usage: {
+            input_tokens: 5,
+            output_tokens: 1,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 2048,
+          },
+        },
+      },
+      ...TEXT_ONLY.slice(1),
+    ]);
+
+    const posted = await runAsk();
+
+    expect(posted.at(-1)).toEqual({
+      type: 'done',
+      requestId: 'req-1',
+      usage: {
+        input_tokens: 5,
+        output_tokens: 2,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 2048,
+      },
+      sources: [],
+    });
+  });
+
   it('reports a missing key without calling the API', async () => {
     const fetchMock = stubFetch(TEXT_ONLY);
     const posted = await runAsk();

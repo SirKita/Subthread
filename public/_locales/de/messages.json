@@ -39,6 +39,7 @@
   "errorWebSearchUnavailable": {
     "message": "Websuche ist für dieses Modell oder diesen Schlüssel nicht verfügbar"
   },
+  "errorSelectionTooLarge": { "message": "Diese Auswahl ist zu groß zum Senden" },
 
   "historyEmpty": { "message": "Noch keine Nebenfragen in dieser Unterhaltung." },
   "historyDelete": { "message": "Löschen" },

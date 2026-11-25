@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ChatMessage } from '../api/claude-client';
 import { streamAsk } from './port';
 import type { AbortMessage, AskMessage, BackgroundToContent } from './protocol';
 
@@ -59,6 +60,37 @@ describe('streamAsk', () => {
     expect(cb.onDone).toHaveBeenCalledExactlyOnceWith([]);
     expect(cb.onError).not.toHaveBeenCalled();
     expect(port.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('posts content blocks in the ask message as given', () => {
+    const port = makeFakePort();
+    chrome.runtime.connect = (() => port) as unknown as typeof chrome.runtime.connect;
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Context', cache_control: { type: 'ephemeral' } },
+          {
+            type: 'image',
+            source: { type: 'base64', media_type: 'image/jpeg', data: '/9j/4AAQ' },
+          },
+          { type: 'text', text: 'Question' },
+        ],
+      },
+    ];
+
+    streamAsk({ system: 'system prompt', messages, maxTokens: 1024 }, callbacks());
+
+    const ask = port.posted[0] as AskMessage;
+    // Same reference: the port client neither copies nor rewrites the content.
+    expect(ask.messages).toBe(messages);
+    expect(ask).toEqual({
+      type: 'ask',
+      requestId: ask.requestId,
+      system: 'system prompt',
+      messages,
+      maxTokens: 1024,
+    });
   });
 
   it('forwards searching and hands the cited sources to onDone', () => {

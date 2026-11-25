@@ -1,4 +1,4 @@
-import type { Source, StreamParams } from '../api/claude-client';
+import type { ChatMessage, Source, Usage } from '../api/claude-client';
 import type { ApiErrorKind } from '../api/errors';
 
 /** Name of the long-lived port used for streaming answers. */
@@ -10,9 +10,13 @@ export interface AskMessage {
   type: 'ask';
   requestId: string;
   system: string;
-  messages: StreamParams['messages'];
+  /** String content or content blocks (text, image); forwarded to the API unchanged. */
+  messages: ChatMessage[];
   maxTokens: number;
 }
+
+/** What a caller supplies for one answer; the port adds `type` and `requestId`. */
+export type AskRequest = Omit<AskMessage, 'type' | 'requestId'>;
 
 export interface AbortMessage {
   type: 'abort';
@@ -38,7 +42,7 @@ export interface SearchingMessage {
 export interface DoneMessage {
   type: 'done';
   requestId: string;
-  usage?: { input_tokens: number; output_tokens: number };
+  usage?: Usage;
   /** Cited web pages, unique by URL; absent or empty when nothing was searched. */
   sources?: Source[];
 }

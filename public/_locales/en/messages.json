@@ -126,6 +126,10 @@
     "message": "Web search isn't available for this model or key",
     "description": "Error shown when the API rejects the web search tool (HTTP 400). The user can turn web search off in settings."
   },
+  "errorSelectionTooLarge": {
+    "message": "That selection is too large to send",
+    "description": "Error shown when the API rejects a request as too large (HTTP 413), for example a big image region or a very long selection."
+  },
 
   "historyEmpty": {
     "message": "No side questions in this conversation yet.",
