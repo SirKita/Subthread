@@ -41,6 +41,17 @@ function createFakeChrome() {
         async clear() {
           store = {};
         },
+        // The real quota; tests/quota.ts lowers it to simulate a full store.
+        QUOTA_BYTES: 10_485_760,
+        async getBytesInUse(keys?: string | string[] | null) {
+          const wanted =
+            keys == null ? Object.keys(store) : typeof keys === 'string' ? [keys] : keys;
+          let total = 0;
+          for (const key of wanted) {
+            if (key in store) total += key.length + JSON.stringify(store[key]).length;
+          }
+          return total;
+        },
       },
       onChanged: {
         addListener: (listener: ChangeListener) => changeListeners.add(listener),

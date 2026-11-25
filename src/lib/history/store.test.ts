@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { limitStorage, storedBytes } from '../../../tests/quota';
+import { limitStorage, rejectWrites, setQuota, storedBytes } from '../../../tests/quota';
 import type { ExtractedContext } from '../context/adapter';
 import {
   clearAll,
@@ -152,19 +152,32 @@ describe('history store', () => {
   });
 });
 
-describe('history store when chrome.storage.local is full', () => {
-  let quota: ReturnType<typeof limitStorage> | null = null;
+describe('history store when a write is rejected', () => {
+  const undo: Array<() => void> = [];
 
-  /** Fill the store, then leave room for less than one more thread. */
-  async function fillAndLimit(count: number, conversationOf: (i: number) => string) {
+  afterEach(() => {
+    for (const restore of undo.splice(0).reverse()) restore();
+  });
+
+  async function fill(count: number, conversationOf: (i: number) => string = () => 'conv-a') {
     for (let i = 0; i < count; i++) {
       await saveThread(
         makeThread({ id: `t${i}`, conversationId: conversationOf(i), updatedAt: i }),
       );
     }
-    const used = storedBytes(await chrome.storage.local.get(null));
-    quota = limitStorage(used + 50);
-    return quota;
+    return storedBytes(await chrome.storage.local.get(null));
+  }
+
+  /** Fill the store, then leave room for less than one more thread. */
+  async function fillAndLimit(
+    count: number,
+    conversationOf?: (i: number) => string,
+    message?: string,
+  ) {
+    const used = await fill(count, conversationOf);
+    const fault = limitStorage(used + 50, message);
+    undo.push(fault.restore);
+    return fault;
   }
 
   async function storedIds(...conversationIds: string[]): Promise<string[]> {
@@ -173,22 +186,19 @@ describe('history store when chrome.storage.local is full', () => {
     return ids.sort();
   }
 
-  afterEach(() => {
-    quota?.restore();
-    quota = null;
-  });
+  const indexedIds = async () => (await indexEntries()).map((entry) => entry.id).sort();
 
   it('resolves true on an ordinary save', async () => {
     expect(await saveThread(makeThread({ id: 't1' }))).toBe(true);
   });
 
-  it('evicts the oldest 10% of all threads and retries when a write is rejected', async () => {
-    const limit = await fillAndLimit(20, (i) => (i % 2 === 0 ? 'conv-a' : 'conv-b'));
+  it('a quota rejection evicts the oldest 10% of all threads and retries', async () => {
+    const fault = await fillAndLimit(20, (i) => (i % 2 === 0 ? 'conv-a' : 'conv-b'));
 
     const stored = await saveThread(makeThread({ id: 'new', updatedAt: 100 }));
 
     expect(stored).toBe(true);
-    expect(limit.rejected()).toBe(1);
+    expect(fault.rejected()).toBe(1);
     // ceil(10% of 20) = 2: the two oldest go, one from each conversation.
     const ids = await storedIds('conv-a', 'conv-b');
     expect(ids).toHaveLength(19);
@@ -198,32 +208,34 @@ describe('history store when chrome.storage.local is full', () => {
     expect(ids).toContain('t2');
     // The index matches what is stored.
     expect(await countAll()).toBe(19);
-    expect((await indexEntries()).map((entry) => entry.id).sort()).toEqual(ids);
+    expect(await indexedIds()).toEqual(ids);
   });
 
   it('resolves false, without throwing, when the retry is rejected too', async () => {
-    const limit = await fillAndLimit(20, () => 'conv-a');
-    const tooBig = makeThread({
-      id: 'too-big',
+    const fault = await fillAndLimit(20);
+    // Small enough to be worth evicting for, too big for the room two evicted threads leave.
+    const noRoom = makeThread({
+      id: 'no-room',
       updatedAt: 100,
-      exchanges: [{ question: undefined, answer: 'x'.repeat(100_000) }],
+      exchanges: [{ question: undefined, answer: 'x'.repeat(1_000) }],
     });
+    expect(JSON.stringify(noRoom).length).toBeLessThan(chrome.storage.local.QUOTA_BYTES * 0.25);
 
-    await expect(saveThread(tooBig)).resolves.toBe(false);
+    await expect(saveThread(noRoom)).resolves.toBe(false);
 
-    expect(limit.rejected()).toBe(2); // the first try and the single retry
+    expect(fault.rejected()).toBe(2); // the first try and the single retry
     // Only the oldest 10% were given up; the rest is intact and still indexed.
     const ids = await storedIds('conv-a');
     expect(ids).toHaveLength(18);
-    expect(ids).not.toContain('too-big');
+    expect(ids).not.toContain('no-room');
     expect(ids).not.toContain('t0');
     expect(ids).not.toContain('t1');
     expect(await countAll()).toBe(18);
-    expect((await indexEntries()).map((entry) => entry.id).sort()).toEqual(ids);
+    expect(await indexedIds()).toEqual(ids);
   });
 
   it('never evicts the thread it is saving', async () => {
-    const limit = await fillAndLimit(10, () => 'conv-a');
+    const fault = await fillAndLimit(10);
     // t0 is the oldest thread; a longer version of it no longer fits.
     const longer = makeThread({
       id: 't0',
@@ -236,7 +248,7 @@ describe('history store when chrome.storage.local is full', () => {
 
     expect(await saveThread(longer)).toBe(true);
 
-    expect(limit.rejected()).toBe(1);
+    expect(fault.rejected()).toBe(1);
     const threads = await listThreads('conv-a');
     expect(threads).toHaveLength(9);
     expect(threads[0]!.id).toBe('t0');
@@ -244,13 +256,71 @@ describe('history store when chrome.storage.local is full', () => {
     expect(threads.map((t) => t.id)).not.toContain('t1'); // the oldest other thread went
   });
 
-  it('resolves false when nothing is stored yet and the thread alone does not fit', async () => {
-    quota = limitStorage(10);
+  it('an oversized thread (over 25% of the quota) evicts nothing', async () => {
+    const fault = await fillAndLimit(20);
+    const oversized = makeThread({
+      id: 'oversized',
+      updatedAt: 100,
+      exchanges: [{ question: undefined, answer: 'x'.repeat(100_000) }],
+    });
 
-    expect(await saveThread(makeThread({ id: 't1' }))).toBe(false);
+    await expect(saveThread(oversized)).resolves.toBe(false);
 
-    expect(quota.rejected()).toBe(2);
-    expect(await listThreads('conv-a')).toEqual([]);
-    expect(await countAll()).toBe(0);
+    expect(fault.rejected()).toBe(1); // no retry: eviction could not have made room
+    const ids = await storedIds('conv-a');
+    expect(ids).toHaveLength(20);
+    expect(ids).not.toContain('oversized');
+    expect(await indexedIds()).toEqual(ids);
+  });
+
+  it('a rejection that is not about space evicts nothing', async () => {
+    await fill(20); // far below the real 10 MB quota
+    const fault = rejectWrites('Extension context invalidated.');
+    undo.push(fault.restore);
+
+    await expect(saveThread(makeThread({ id: 'new', updatedAt: 100 }))).resolves.toBe(false);
+
+    expect(fault.rejected()).toBe(1); // no eviction, so no retry
+    const ids = await storedIds('conv-a');
+    expect(ids).toHaveLength(20);
+    expect(ids).not.toContain('new');
+    expect(await indexedIds()).toEqual(ids);
+  });
+
+  it('a quota error evicts even when the bytes in use look low', async () => {
+    await fill(20); // far below the real 10 MB quota
+    const fault = rejectWrites('QUOTA_BYTES quota exceeded', 1);
+    undo.push(fault.restore);
+
+    expect(await saveThread(makeThread({ id: 'new', updatedAt: 100 }))).toBe(true);
+
+    expect(fault.rejected()).toBe(1);
+    const ids = await storedIds('conv-a');
+    expect(ids).toHaveLength(19);
+    expect(ids).toContain('new');
+    expect(ids).not.toContain('t0');
+    expect(ids).not.toContain('t1');
+  });
+
+  it('counts storage as full from 90% of the quota, whatever the error says', async () => {
+    const used = await fill(20);
+
+    // Just under 90% in use: an unexplained failure costs no history.
+    undo.push(setQuota(Math.floor(used / 0.89)));
+    const below = rejectWrites('The operation failed', 1);
+    undo.push(below.restore);
+    expect(await saveThread(makeThread({ id: 'below', updatedAt: 100 }))).toBe(false);
+    expect(await storedIds('conv-a')).toHaveLength(20);
+
+    // At 90% in use: the same failure is treated as a full store.
+    undo.push(setQuota(Math.floor(used / 0.9)));
+    const atLimit = rejectWrites('The operation failed', 1);
+    undo.push(atLimit.restore);
+    expect(await saveThread(makeThread({ id: 'at-limit', updatedAt: 101 }))).toBe(true);
+    const ids = await storedIds('conv-a');
+    expect(ids).toHaveLength(19);
+    expect(ids).toContain('at-limit');
+    expect(ids).not.toContain('t0');
+    expect(ids).not.toContain('t1');
   });
 });
