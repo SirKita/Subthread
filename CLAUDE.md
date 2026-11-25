@@ -132,6 +132,9 @@ follow-ups stay in the popover and threads are saved to a local, per-conversatio
 - `pnpm check` (typecheck + lint + test) must pass before every commit.
 - One commit per brief item. Prefixes as in history: `feat(popover):`, `fix:`, `docs:`, `chore:`.
 - `DEBUG` flags in `claude.content.ts` and `input-guard.ts` stay `false` in commits.
+- Line endings are LF on every platform (`.gitattributes`: `* text=auto eol=lf`, png and zip
+  binary). A CRLF checkout changes the bytes of `public/_locales/*/messages.json` in the zip and
+  trips Prettier.
 - No user-visible string literals in `src/`: add the string to `public/_locales/en/messages.json`
   (with a translator description) and use `t()`. Every locale file must carry the full key set;
   `i18n.test.ts` fails otherwise. Prompts in `prompts.ts` are not UI strings and stay English.

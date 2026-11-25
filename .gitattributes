@@ -1,0 +1,6 @@
+# LF everywhere, on every platform: a CRLF checkout changes the bytes copied into the build
+# (public/_locales/*/messages.json) and trips Prettier.
+* text=auto eol=lf
+
+*.png binary
+*.zip binary
