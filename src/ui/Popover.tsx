@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Source } from '../lib/api/claude-client';
 import type { Mode } from '../lib/api/prompts';
-import { buildRequest } from '../lib/api/prompts';
 import { BRAND } from '../lib/brand';
 import type { ExtractedContext } from '../lib/context/adapter';
 import type { SideExchange } from '../lib/context/budget';
-import { conversationIdFromPathname } from '../lib/context/claude-ai';
 import { saveThread, type SavedThread } from '../lib/history/store';
 import { t } from '../lib/i18n';
 import { streamAsk } from '../lib/messaging/port';
@@ -16,6 +14,7 @@ import { HistoryList } from './HistoryList';
 import { installInputGuard } from './input-guard';
 import { clampToViewport } from './position';
 import { domainOf, visibleSources } from './sources';
+import type { Surface } from './surface';
 import type { AnchorRect } from './types';
 
 const MARGIN = 12;
@@ -28,6 +27,8 @@ type View = 'thread' | 'history';
 type StreamError = ErrorMessage['error'];
 
 interface Props {
+  /** The page this popover runs on: request builder, history source, guard mode. */
+  surface: Surface;
   /** Present for selection-born popovers; absent when opened straight into history. */
   mode?: Mode;
   ctx?: ExtractedContext;
@@ -37,7 +38,14 @@ interface Props {
   onClose: () => void;
 }
 
-export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView, onClose }: Props) {
+export function Popover({
+  surface,
+  mode: initialMode,
+  ctx: initialCtx,
+  rect,
+  initialView,
+  onClose,
+}: Props) {
   const [view, setView] = useState<View>(initialView ?? 'thread');
   const [mode, setMode] = useState<Mode>(initialMode ?? 'explain');
   const [ctx, setCtx] = useState<ExtractedContext | undefined>(initialCtx);
@@ -76,14 +84,7 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
     setThread([...completed, { question: askQuestion, answer: '' }]);
     try {
       const config = await sendGetConfig();
-      const request = buildRequest(
-        ctx,
-        mode,
-        askQuestion,
-        config.maxContextTokens,
-        config.webSearch,
-        completed,
-      );
+      const request = surface.buildRequest(ctx, mode, askQuestion, config, completed);
       abortRef.current = streamAsk(request, {
         onDelta: (text) => {
           setSearching(false);
@@ -174,9 +175,9 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
     inputRef.current?.focus({ preventScroll: true });
   }, [status, view]);
 
-  // The window-capture input guard stops events before they reach our input,
-  // so the input is uncontrolled and Enter/Escape are handled here via refs
-  // (the guard is installed once; refs keep the handlers current).
+  // In guard mode the window-capture input guard stops events before they reach
+  // our input, so the input is uncontrolled and Enter/Escape are handled here via
+  // refs (the guard is installed once; refs keep the handlers current).
   const inputVisible =
     view === 'thread' && !!ctx && (status === 'input' || status === 'done' || status === 'error');
   const submitQuestion = () => {
@@ -191,6 +192,7 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
   closeRef.current = onClose;
 
   useEffect(() => {
+    if (!surface.inputGuard) return;
     const root = containerRef.current?.getRootNode();
     const host = root instanceof ShadowRoot ? (root.host as HTMLElement) : null;
     if (!host) return;
@@ -199,6 +201,17 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
       onEscape: () => closeRef.current(),
     });
   }, []);
+
+  // Without the guard (a page that leaves our key events alone) they reach our own
+  // elements: Enter in the question input submits, Escape anywhere in the popover closes.
+  const onNativeKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      onClose();
+    } else if (e.key === 'Enter' && !e.isComposing && eventTargetElement(e) === inputRef.current) {
+      e.preventDefault();
+      submitQuestion();
+    }
+  };
 
   useEffect(() => {
     const onResize = () => {
@@ -285,8 +298,7 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
   }, [copyState]);
 
   const lastAnswer = thread.length > 0 ? thread[thread.length - 1]!.answer : '';
-  const conversationId =
-    ctx?.conversationId ?? conversationIdFromPathname(window.location.pathname);
+  const historySourceId = ctx?.conversationId ?? surface.historySourceId();
 
   // --- positioning: fixed, near the selection, clamped to the viewport;
   // no anchor → right edge, vertically centered; dragged → dragPos wins ---
@@ -327,6 +339,7 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
       onMouseDown={(e) => {
         if (!isEditableTarget(e) && !isWithin(e, '.st-thread')) e.preventDefault();
       }}
+      onKeyDown={surface.inputGuard ? undefined : onNativeKeyDown}
     >
       <header
         class="st-header"
@@ -382,7 +395,7 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
 
       {view === 'history' ? (
         <div class="st-body">
-          <HistoryList conversationId={conversationId} onOpen={openSavedThread} />
+          <HistoryList conversationId={historySourceId} onOpen={openSavedThread} />
         </div>
       ) : (
         <>
@@ -413,9 +426,10 @@ export function Popover({ mode: initialMode, ctx: initialCtx, rect, initialView,
             {status === 'error' && error && <ErrorView error={error} />}
 
             {inputVisible && (
-              // Uncontrolled on purpose: the input guard stops key/input events
-              // at window capture, so onInput/onKeyDown here would never fire.
-              // Enter is handled by the guard; the value is read from the ref.
+              // Uncontrolled on purpose: in guard mode the input guard stops key/input
+              // events at window capture, so onInput/onKeyDown here would never fire.
+              // Enter comes from the guard (or, without it, from the popover's own
+              // keydown handler); the value is read from the ref.
               <input
                 ref={inputRef}
                 class="st-question"

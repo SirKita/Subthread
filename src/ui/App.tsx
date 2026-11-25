@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Mode } from '../lib/api/prompts';
 import type { ExtractedContext } from '../lib/context/adapter';
-import { claudeAiAdapter } from '../lib/context/claude-ai';
 import { isOwnUiEvent, isSelectionInOwnUi } from './dom';
 import { Popover } from './Popover';
+import type { Surface } from './surface';
 import { Toolbar } from './Toolbar';
 import type { AnchorRect } from './types';
 import { snapshotRect } from './types';
@@ -19,7 +19,12 @@ type PopoverState =
   | { id: number; kind: 'selection'; mode: Mode; ctx: ExtractedContext; rect: AnchorRect }
   | { id: number; kind: 'history' };
 
-export function App() {
+interface Props {
+  /** The page this UI runs on: selection adapter, request builder, history source, guard mode. */
+  surface: Surface;
+}
+
+export function App({ surface }: Props) {
   const [toolbar, setToolbar] = useState<ToolbarState | null>(null);
   const [popover, setPopover] = useState<PopoverState | null>(null);
   const nextId = useRef(0);
@@ -34,7 +39,7 @@ export function App() {
         setToolbar(null);
         return;
       }
-      const ctx = claudeAiAdapter.extract(selection);
+      const ctx = surface.adapter.extract(selection);
       if (!ctx) {
         setToolbar(null);
         return;
@@ -93,7 +98,7 @@ export function App() {
       document.removeEventListener('keydown', onKeyDown, true);
       chrome.runtime.onMessage.removeListener(onRuntimeMessage);
     };
-  }, []);
+  }, [surface]);
 
   const openPopover = (mode: Mode) => {
     if (!toolbar) return;
@@ -120,6 +125,7 @@ export function App() {
       {popover && popover.kind === 'selection' && (
         <Popover
           key={popover.id}
+          surface={surface}
           mode={popover.mode}
           ctx={popover.ctx}
           rect={popover.rect}
@@ -129,6 +135,7 @@ export function App() {
       {popover && popover.kind === 'history' && (
         <Popover
           key={popover.id}
+          surface={surface}
           rect={null}
           initialView="history"
           onClose={() => setPopover(null)}
