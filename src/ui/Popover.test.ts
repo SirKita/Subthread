@@ -190,9 +190,7 @@ describe('Popover', () => {
     await port.emit({ type: 'done' });
 
     await vi.waitFor(() =>
-      expect(ui.query('.st-notice')?.textContent).toBe(
-        "History is full — this thread wasn't saved",
-      ),
+      expect(ui.query('.st-notice')?.textContent).toBe("This thread wasn't saved to history"),
     );
     // Non-blocking: the answer stays, nothing turns into an error, follow-ups still work.
     expect(ui.query('.st-answer')?.textContent).toBe('The answer.');
