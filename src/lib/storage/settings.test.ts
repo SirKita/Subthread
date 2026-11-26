@@ -3,7 +3,9 @@ import {
   contextLevelForTokens,
   DEFAULT_SETTINGS,
   getSettings,
+  isReaderTheme,
   onSettingsChanged,
+  READER_THEMES,
   setSettings,
   tokensForContextLevel,
   type Settings,
@@ -17,6 +19,7 @@ describe('settings', () => {
       model: 'claude-haiku-5-5',
       maxContextTokens: 8000,
       webSearch: true,
+      readerTheme: 'system',
     });
   });
 
@@ -30,6 +33,7 @@ describe('settings', () => {
       model: DEFAULT_SETTINGS.model,
       maxContextTokens: 4000,
       webSearch: true,
+      readerTheme: 'system',
     });
   });
 
@@ -44,11 +48,30 @@ describe('settings', () => {
       model: DEFAULT_SETTINGS.model,
       maxContextTokens: DEFAULT_SETTINGS.maxContextTokens,
       webSearch: true,
+      readerTheme: 'system',
     });
 
     unsubscribe();
     await setSettings({ apiKey: 'sk-ant-later' });
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('reader theme setting', () => {
+  it('stores a chosen theme and keeps the other settings', async () => {
+    await setSettings({ apiKey: 'sk-ant-test' });
+    await setSettings({ readerTheme: 'dark' });
+    const settings = await getSettings();
+    expect(settings.readerTheme).toBe('dark');
+    expect(settings.apiKey).toBe('sk-ant-test');
+  });
+
+  it('recognises exactly the three theme values', () => {
+    expect(READER_THEMES).toEqual(['system', 'light', 'dark']);
+    for (const theme of READER_THEMES) expect(isReaderTheme(theme)).toBe(true);
+    for (const other of ['auto', 'Dark', '', null, undefined, 1]) {
+      expect(isReaderTheme(other)).toBe(false);
+    }
   });
 });
 

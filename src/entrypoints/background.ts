@@ -1,5 +1,10 @@
 import { defineBackground } from 'wxt/utils/define-background';
-import { handleAsk, handleGetConfig, handleTestConnection } from '../lib/messaging/handlers';
+import {
+  handleAsk,
+  handleGetConfig,
+  handleSetReaderTheme,
+  handleTestConnection,
+} from '../lib/messaging/handlers';
 import { PORT_NAME } from '../lib/messaging/protocol';
 import type {
   BackgroundToContent,
@@ -47,9 +52,9 @@ export default defineBackground(() => {
     });
   });
 
-  // One-shot messages (options page + content script).
+  // One-shot messages (options page, content script, reader page).
   chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
-    const msg = raw as { type?: string };
+    const msg = raw as { type?: string; theme?: unknown };
     if (msg?.type === 'test-connection') {
       void handleTestConnection().then(sendResponse);
       return true; // keep the channel open for the async response
@@ -60,6 +65,9 @@ export default defineBackground(() => {
     }
     if (msg?.type === 'open-options') {
       void chrome.runtime.openOptionsPage();
+    }
+    if (msg?.type === 'set-reader-theme') {
+      void handleSetReaderTheme(msg.theme);
     }
     return undefined;
   });

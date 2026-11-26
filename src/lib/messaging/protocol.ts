@@ -1,5 +1,6 @@
 import type { ChatMessage, Source, Usage } from '../api/claude-client';
 import type { ApiErrorKind } from '../api/errors';
+import type { ReaderTheme } from '../storage/settings';
 
 /** Name of the long-lived port used for streaming answers. */
 export const PORT_NAME = 'subthread';
@@ -78,12 +79,21 @@ export interface GetConfigRequest {
   type: 'get-config';
 }
 
-/** Non-secret settings the content script is allowed to see (never the API key). */
+/** The PDF reader's theme button: store the new choice. No response. */
+export interface SetReaderThemeRequest {
+  type: 'set-reader-theme';
+  theme: ReaderTheme;
+}
+
+/** Non-secret settings the content script and the reader page may see (never the API key). */
 export interface ExtensionConfig {
   model: string;
   maxContextTokens: number;
   /** Mirrors the setting so the content script builds the prompt with or without search. */
   webSearch: boolean;
+  readerTheme: ReaderTheme;
+  /** Whether a key is stored. The key itself never leaves the background worker. */
+  hasApiKey: boolean;
 }
 
 export function sendTestConnection(): Promise<TestConnectionResponse> {
@@ -99,4 +109,9 @@ export function sendOpenOptions(): void {
 export function sendGetConfig(): Promise<ExtensionConfig> {
   const request: GetConfigRequest = { type: 'get-config' };
   return chrome.runtime.sendMessage(request);
+}
+
+export function sendSetReaderTheme(theme: ReaderTheme): void {
+  const request: SetReaderThemeRequest = { type: 'set-reader-theme', theme };
+  void chrome.runtime.sendMessage(request);
 }

@@ -1,4 +1,7 @@
+import { readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { defineConfig } from 'wxt';
 import preact from '@preact/preset-vite';
 
@@ -24,6 +27,24 @@ const slimEnglishMessages = {
 // (store icon, promo tile) or are design sources, and never ship inside the extension.
 const DASHBOARD_ONLY = new Set(['icon/store-128.png', 'icon/promo-440x280.png', 'icon/source.svg']);
 
+// pdf.js reads these at runtime from the extension's own origin (never a CDN): character maps,
+// the 14 standard fonts, the wasm image decoders with their JavaScript fallbacks, the CMYK ICC
+// profile, and every license file that travels with them. The QuickJS sandbox (PDF scripting)
+// is left out: the reader never runs document JavaScript.
+const PDFJS_DIR = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+const PDFJS_ASSET_DIRS = ['cmaps', 'standard_fonts', 'wasm', 'iccs'];
+const pdfjsAssets = (): Array<{ absoluteSrc: string; relativeDest: string }> => [
+  { absoluteSrc: join(PDFJS_DIR, 'LICENSE'), relativeDest: 'pdfjs/LICENSE' },
+  ...PDFJS_ASSET_DIRS.flatMap((dir) =>
+    readdirSync(join(PDFJS_DIR, dir))
+      .filter((name) => !/quickjs/i.test(name))
+      .map((name) => ({
+        absoluteSrc: join(PDFJS_DIR, dir, name),
+        relativeDest: `pdfjs/${dir}/${name}`,
+      })),
+  ),
+];
+
 export default defineConfig({
   srcDir: 'src',
   vite: () => ({
@@ -35,6 +56,7 @@ export default defineConfig({
         const rel = files[i]!.relativeDest.replace(/\\/g, '/').replace(/^\.?\//, '');
         if (DASHBOARD_ONLY.has(rel)) files.splice(i, 1);
       }
+      files.push(...pdfjsAssets());
     },
   },
   manifest: {
@@ -45,6 +67,12 @@ export default defineConfig({
     default_locale: 'en',
     permissions: ['storage'],
     host_permissions: ['https://api.anthropic.com/*'],
+    // Chrome's MV3 default plus 'wasm-unsafe-eval': pdf.js decodes JPEG 2000, JBIG2 and ICC
+    // colours with bundled WebAssembly. Without the key it falls back to JavaScript decoders
+    // that are several times slower. This is not a permission and allows no remote code.
+    content_security_policy: {
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';",
+    },
     action: {
       default_title: '__MSG_appName__',
     },

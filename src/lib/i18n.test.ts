@@ -28,6 +28,10 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
+/** Keys of a locale catalog that the English reference catalog does not have. */
+const unknownKeys = (messages: Messages): string[] =>
+  Object.keys(messages).filter((key) => !(key in en));
+
 const placeholders = (message: string): string[] =>
   [...message.matchAll(/\$\d/g)].map((m) => m[0]).sort();
 
@@ -36,11 +40,20 @@ describe('_locales/*/messages.json', () => {
     expect(Object.keys(en).length).toBeGreaterThan(0);
   });
 
-  it('every locale has exactly the English key set', () => {
-    const expected = Object.keys(en).sort();
+  // English is the reference catalog. Other locales may lag behind it (a missing key falls back
+  // to English at runtime) but must never carry a key English does not have.
+  it('every locale carries only keys that exist in English', () => {
     for (const [locale, messages] of Object.entries(locales)) {
-      expect(Object.keys(messages).sort(), locale).toEqual(expected);
+      expect(unknownKeys(messages), locale).toEqual([]);
     }
+  });
+
+  it('accepts a locale that lags behind English and rejects a key English lacks', () => {
+    const lagging: Messages = { appName: en.appName! };
+    expect(unknownKeys(lagging)).toEqual([]);
+    expect(unknownKeys({ ...lagging, notAnEnglishKey: { message: 'x' } })).toEqual([
+      'notAnEnglishKey',
+    ]);
   });
 
   it('no message is empty', () => {
@@ -57,11 +70,13 @@ describe('_locales/*/messages.json', () => {
     }
   });
 
-  it('placeholders ($1…) match English in every locale', () => {
+  it('placeholders ($1…) match English for every key a locale shares with it', () => {
     for (const [locale, messages] of Object.entries(locales)) {
       for (const [key, entry] of Object.entries(messages)) {
+        const english = en[key];
+        if (!english) continue; // reported by the subset test above
         expect(placeholders(entry.message), `${locale}.${key}`).toEqual(
-          placeholders(en[key]!.message),
+          placeholders(english.message),
         );
       }
     }

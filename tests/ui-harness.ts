@@ -25,6 +25,8 @@ export const CONFIG: ExtensionConfig = {
   model: 'claude-haiku-5-5',
   maxContextTokens: 8000,
   webSearch: false,
+  readerTheme: 'system',
+  hasApiKey: true,
 };
 
 export const RECT: AnchorRect = {

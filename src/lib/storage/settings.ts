@@ -1,9 +1,19 @@
+/** Theme of the PDF reader page: follow the OS, or always light or dark. */
+export type ReaderTheme = 'system' | 'light' | 'dark';
+
+export const READER_THEMES: readonly ReaderTheme[] = ['system', 'light', 'dark'];
+
+export function isReaderTheme(value: unknown): value is ReaderTheme {
+  return READER_THEMES.includes(value as ReaderTheme);
+}
+
 export interface Settings {
   apiKey: string;
   model: string;
   maxContextTokens: number;
   /** Offer the model Anthropic's server-side web search for side questions. */
   webSearch: boolean;
+  readerTheme: ReaderTheme;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -11,6 +21,7 @@ export const DEFAULT_SETTINGS: Settings = {
   model: 'claude-haiku-5-5',
   maxContextTokens: 8000,
   webSearch: true,
+  readerTheme: 'system',
 };
 
 const STORAGE_KEY = 'settings';

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WEB_SEARCH_TOOL } from '../api/claude-client';
-import { setSettings } from '../storage/settings';
-import { handleAsk, handleGetConfig, handleTestConnection } from './handlers';
+import { getSettings, setSettings } from '../storage/settings';
+import { handleAsk, handleGetConfig, handleSetReaderTheme, handleTestConnection } from './handlers';
 import type { AskMessage, BackgroundToContent } from './protocol';
 
 const encoder = new TextEncoder();
@@ -200,7 +200,42 @@ describe('handleGetConfig', () => {
   it('returns non-secret settings only', async () => {
     await setSettings({ apiKey: 'sk-ant-secret', maxContextTokens: 4000, webSearch: false });
     const config = await handleGetConfig();
-    expect(config).toEqual({ model: 'claude-haiku-5-5', maxContextTokens: 4000, webSearch: false });
+    expect(config).toEqual({
+      model: 'claude-haiku-5-5',
+      maxContextTokens: 4000,
+      webSearch: false,
+      readerTheme: 'system',
+      hasApiKey: true,
+    });
     expect(JSON.stringify(config)).not.toContain('sk-ant');
+  });
+
+  it('reports hasApiKey false when no key, or only whitespace, is stored', async () => {
+    expect((await handleGetConfig()).hasApiKey).toBe(false);
+    await setSettings({ apiKey: '   ' });
+    expect((await handleGetConfig()).hasApiKey).toBe(false);
+  });
+
+  it('carries the reader theme, and falls back to system for a damaged value', async () => {
+    await setSettings({ readerTheme: 'dark' });
+    expect((await handleGetConfig()).readerTheme).toBe('dark');
+    await setSettings({ readerTheme: 'neon' as never });
+    expect((await handleGetConfig()).readerTheme).toBe('system');
+  });
+});
+
+describe('handleSetReaderTheme', () => {
+  it('stores a valid theme without touching the key', async () => {
+    await setSettings({ apiKey: 'sk-ant-secret' });
+    await handleSetReaderTheme('light');
+    expect(await getSettings()).toMatchObject({ readerTheme: 'light', apiKey: 'sk-ant-secret' });
+  });
+
+  it('ignores anything that is not a theme', async () => {
+    await handleSetReaderTheme('dark');
+    for (const bad of ['neon', '', null, undefined, 3, { theme: 'light' }]) {
+      await handleSetReaderTheme(bad);
+    }
+    expect((await getSettings()).readerTheme).toBe('dark');
   });
 });

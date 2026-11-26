@@ -1,7 +1,7 @@
 import { streamMessage } from '../api/claude-client';
 import { toApiError } from '../api/errors';
 import { t } from '../i18n';
-import { getSettings } from '../storage/settings';
+import { getSettings, isReaderTheme, setSettings } from '../storage/settings';
 import type {
   AskMessage,
   BackgroundToContent,
@@ -62,14 +62,24 @@ export async function handleAsk(
   }
 }
 
-/** Return the non-secret settings the content script needs. Never includes the API key. */
+/**
+ * Return the non-secret settings the content script and the reader page need. Never includes
+ * the API key: `hasApiKey` only says whether one is stored.
+ */
 export async function handleGetConfig(): Promise<ExtensionConfig> {
   const settings = await getSettings();
   return {
     model: settings.model,
     maxContextTokens: settings.maxContextTokens,
     webSearch: settings.webSearch,
+    readerTheme: isReaderTheme(settings.readerTheme) ? settings.readerTheme : 'system',
+    hasApiKey: settings.apiKey.trim() !== '',
   };
+}
+
+/** Store the reader theme chosen on the reader page. Anything but a known theme is ignored. */
+export async function handleSetReaderTheme(theme: unknown): Promise<void> {
+  if (isReaderTheme(theme)) await setSettings({ readerTheme: theme });
 }
 
 /** Run the options-page "Test connection" round trip against the API. */
