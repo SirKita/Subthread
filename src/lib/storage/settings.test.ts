@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   contextLevelForTokens,
+  DEFAULT_READER_CONTEXT,
   DEFAULT_SETTINGS,
   getSettings,
   isReaderTheme,
+  normalizeReaderContext,
   onSettingsChanged,
+  READER_CONTEXT_STOPS,
   READER_THEMES,
+  readerContextStop,
   setSettings,
   tokensForContextLevel,
   type Settings,
@@ -20,6 +24,7 @@ describe('settings', () => {
       maxContextTokens: 8000,
       webSearch: true,
       readerTheme: 'system',
+      readerContext: 2,
     });
   });
 
@@ -34,6 +39,7 @@ describe('settings', () => {
       maxContextTokens: 4000,
       webSearch: true,
       readerTheme: 'system',
+      readerContext: 2,
     });
   });
 
@@ -49,6 +55,7 @@ describe('settings', () => {
       maxContextTokens: DEFAULT_SETTINGS.maxContextTokens,
       webSearch: true,
       readerTheme: 'system',
+      readerContext: 2,
     });
 
     unsubscribe();
@@ -72,6 +79,38 @@ describe('reader theme setting', () => {
     for (const other of ['auto', 'Dark', '', null, undefined, 1]) {
       expect(isReaderTheme(other)).toBe(false);
     }
+  });
+});
+
+describe('reader context setting (PDF context slider)', () => {
+  it('has six stops: 1, 3, 5, 10 and 20 pages, and the whole document', () => {
+    expect(READER_CONTEXT_STOPS).toEqual([1, 3, 5, 10, 20, 'all']);
+  });
+
+  it('defaults to five pages', async () => {
+    expect(DEFAULT_READER_CONTEXT).toBe(2);
+    expect(DEFAULT_SETTINGS.readerContext).toBe(2);
+    expect(readerContextStop((await getSettings()).readerContext)).toBe(5);
+  });
+
+  it('maps each index to its stop', () => {
+    expect([0, 1, 2, 3, 4, 5].map(readerContextStop)).toEqual([1, 3, 5, 10, 20, 'all']);
+  });
+
+  it('stores an index and keeps the other settings', async () => {
+    await setSettings({ apiKey: 'sk-ant-test' });
+    await setSettings({ readerContext: 5 });
+    const settings = await getSettings();
+    expect(readerContextStop(settings.readerContext)).toBe('all');
+    expect(settings.apiKey).toBe('sk-ant-test');
+  });
+
+  it('falls back to the default for anything that is not one of the six indexes', () => {
+    for (const bad of [-1, 6, 2.5, Number.NaN, '3', null, undefined, {}]) {
+      expect(normalizeReaderContext(bad), String(bad)).toBe(2);
+      expect(readerContextStop(bad)).toBe(5);
+    }
+    for (const good of [0, 1, 2, 3, 4, 5]) expect(normalizeReaderContext(good)).toBe(good);
   });
 });
 

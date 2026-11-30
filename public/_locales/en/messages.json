@@ -475,5 +475,26 @@
   "errorPrepareRequest": {
     "message": "Could not prepare the question. Try again.",
     "description": "Error shown in the popover when the context for a side question could not be put together (for example a PDF page failed to render). Nothing was sent."
+  },
+
+  "optionsReaderContext": {
+    "message": "PDF context",
+    "description": "Label of the settings slider that sets how much of a PDF is sent with each side question in the PDF reader."
+  },
+  "optionsReaderContextOnePage": {
+    "message": "1 page",
+    "description": "Current position of the PDF context slider: only the page with the highlight is sent."
+  },
+  "optionsReaderContextPages": {
+    "message": "$1 pages",
+    "description": "Current position of the PDF context slider: $1 pages around the highlight are sent. $1 is 3, 5, 10 or 20."
+  },
+  "optionsReaderContextWhole": {
+    "message": "Whole document",
+    "description": "Current position of the PDF context slider: the whole PDF is sent when it is small enough."
+  },
+  "optionsReaderContextHelp": {
+    "message": "How many pages around your highlight are sent with each question in the PDF reader. Whole document is used when the document is small enough.",
+    "description": "Help text under the PDF context slider."
   }
 }

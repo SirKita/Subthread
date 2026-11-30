@@ -97,6 +97,8 @@ export interface ExtensionConfig {
   /** Mirrors the setting so the content script builds the prompt with or without search. */
   webSearch: boolean;
   readerTheme: ReaderTheme;
+  /** Index into READER_CONTEXT_STOPS (settings.ts): how much of a PDF goes with a question. */
+  readerContext: number;
   /** Whether a key is stored. The key itself never leaves the background worker. */
   hasApiKey: boolean;
 }

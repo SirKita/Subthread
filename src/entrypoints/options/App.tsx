@@ -8,6 +8,9 @@ import {
   contextLevelForTokens,
   DEFAULT_SETTINGS,
   getSettings,
+  normalizeReaderContext,
+  READER_CONTEXT_STOPS,
+  readerContextStop,
   setSettings,
   tokensForContextLevel,
 } from '../../lib/storage/settings';
@@ -28,6 +31,7 @@ export function App() {
   const [model, setModel] = useState(DEFAULT_SETTINGS.model);
   const [maxContextTokens, setMaxContextTokens] = useState(8000);
   const [webSearch, setWebSearch] = useState(DEFAULT_SETTINGS.webSearch);
+  const [readerContext, setReaderContext] = useState(DEFAULT_SETTINGS.readerContext);
   const [showKey, setShowKey] = useState(false);
   const [saved, setSaved] = useState(false);
   const [test, setTest] = useState<TestState>({ phase: 'idle' });
@@ -40,6 +44,7 @@ export function App() {
       setModel(s.model);
       setMaxContextTokens(s.maxContextTokens);
       setWebSearch(s.webSearch);
+      setReaderContext(normalizeReaderContext(s.readerContext));
     });
     void countAll().then(setHistoryCount);
   }, []);
@@ -51,7 +56,13 @@ export function App() {
   }
 
   async function save() {
-    await setSettings({ apiKey: apiKey.trim(), model, maxContextTokens, webSearch });
+    await setSettings({
+      apiKey: apiKey.trim(),
+      model,
+      maxContextTokens,
+      webSearch,
+      readerContext,
+    });
     setSaved(true);
     window.setTimeout(() => setSaved(false), 2000);
   }
@@ -67,6 +78,13 @@ export function App() {
   }
 
   const contextTokens = tokensForContextLevel(contextLevelForTokens(maxContextTokens));
+  const readerStop = readerContextStop(readerContext);
+  const readerStopLabel =
+    readerStop === 'all'
+      ? t('optionsReaderContextWhole')
+      : readerStop === 1
+        ? t('optionsReaderContextOnePage')
+        : t('optionsReaderContextPages', String(readerStop));
 
   return (
     <main class="settings">
@@ -125,6 +143,24 @@ export function App() {
           {t('optionsContextTokens', contextTokens.toLocaleString(uiLanguage()))}
         </span>
         <span class="help">{t('optionsContextHelp')}</span>
+      </label>
+
+      <label>
+        {t('optionsReaderContext')}
+        <span class="slider-row">
+          <span class="slider-end">{t('optionsContextLess')}</span>
+          <input
+            type="range"
+            min={0}
+            max={READER_CONTEXT_STOPS.length - 1}
+            step={1}
+            value={readerContext}
+            onInput={(e) => setReaderContext(normalizeReaderContext(Number(e.currentTarget.value)))}
+          />
+          <span class="slider-end">{t('optionsContextMore')}</span>
+        </span>
+        <span class="help tokens">{readerStopLabel}</span>
+        <span class="help">{t('optionsReaderContextHelp')}</span>
       </label>
 
       <label>

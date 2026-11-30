@@ -27,6 +27,7 @@ export const CONFIG: ExtensionConfig = {
   maxContextTokens: 8000,
   webSearch: false,
   readerTheme: 'system',
+  readerContext: 2,
   hasApiKey: true,
 };
 

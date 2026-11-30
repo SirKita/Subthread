@@ -213,6 +213,7 @@ describe('handleGetConfig', () => {
       maxContextTokens: 4000,
       webSearch: false,
       readerTheme: 'system',
+      readerContext: 2,
       hasApiKey: true,
     });
     expect(JSON.stringify(config)).not.toContain('sk-ant');
@@ -229,6 +230,22 @@ describe('handleGetConfig', () => {
     expect((await handleGetConfig()).readerTheme).toBe('dark');
     await setSettings({ readerTheme: 'neon' as never });
     expect((await handleGetConfig()).readerTheme).toBe('system');
+  });
+});
+
+describe('handleGetConfig: reader context', () => {
+  it('carries the stored stop index', async () => {
+    await setSettings({ readerContext: 5 });
+    expect((await handleGetConfig()).readerContext).toBe(5);
+    await setSettings({ readerContext: 0 });
+    expect((await handleGetConfig()).readerContext).toBe(0);
+  });
+
+  it('falls back to five pages for a damaged value', async () => {
+    await setSettings({ readerContext: 99 });
+    expect((await handleGetConfig()).readerContext).toBe(2);
+    await setSettings({ readerContext: 'all' as never });
+    expect((await handleGetConfig()).readerContext).toBe(2);
   });
 });
 

@@ -1,7 +1,12 @@
 import { streamMessage } from '../api/claude-client';
 import { toApiError } from '../api/errors';
 import { t } from '../i18n';
-import { getSettings, isReaderTheme, setSettings } from '../storage/settings';
+import {
+  getSettings,
+  isReaderTheme,
+  normalizeReaderContext,
+  setSettings,
+} from '../storage/settings';
 import type {
   AskMessage,
   BackgroundToContent,
@@ -100,6 +105,7 @@ export async function handleGetConfig(): Promise<ExtensionConfig> {
     maxContextTokens: settings.maxContextTokens,
     webSearch: settings.webSearch,
     readerTheme: isReaderTheme(settings.readerTheme) ? settings.readerTheme : 'system',
+    readerContext: normalizeReaderContext(settings.readerContext),
     hasApiKey: settings.apiKey.trim() !== '',
   };
 }

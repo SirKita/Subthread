@@ -14,6 +14,32 @@ export interface Settings {
   /** Offer the model Anthropic's server-side web search for side questions. */
   webSearch: boolean;
   readerTheme: ReaderTheme;
+  /** Index into READER_CONTEXT_STOPS: how much of a PDF goes with a question in the reader. */
+  readerContext: number;
+}
+
+/**
+ * "PDF context" slider stops: this many pages around the highlight, or the whole document
+ * (which the reader uses only when the document is small enough).
+ */
+export const READER_CONTEXT_STOPS: ReadonlyArray<number | 'all'> = [1, 3, 5, 10, 20, 'all'];
+
+/** Five pages. */
+export const DEFAULT_READER_CONTEXT = 2;
+
+/** A stored value made safe to use as an index: a whole number within the stops, or the default. */
+export function normalizeReaderContext(value: unknown): number {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value < READER_CONTEXT_STOPS.length
+    ? value
+    : DEFAULT_READER_CONTEXT;
+}
+
+/** The stop a stored index stands for. */
+export function readerContextStop(index: unknown): number | 'all' {
+  return READER_CONTEXT_STOPS[normalizeReaderContext(index)]!;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -22,6 +48,7 @@ export const DEFAULT_SETTINGS: Settings = {
   maxContextTokens: 8000,
   webSearch: true,
   readerTheme: 'system',
+  readerContext: DEFAULT_READER_CONTEXT,
 };
 
 const STORAGE_KEY = 'settings';
