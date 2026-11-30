@@ -22,7 +22,8 @@ const GROUNDING =
   'settle the meaning, answer from your own knowledge — do not hedge, and do not tell the user ' +
   'to verify something you already know.';
 
-const GROUNDING_SEARCH =
+/** Shared with the document prompts (document-prompts.ts): one wording, one on/off rule. */
+export const GROUNDING_SEARCH =
   'Use web search only when the answer depends on current, recent, or verifiable specifics ' +
   '(news, prices, versions, named people or organizations, dates, or claims you would ' +
   'otherwise be guessing at). When you search, keep the answer as short as before and cite ' +
