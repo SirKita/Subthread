@@ -10,7 +10,9 @@ conversation. Answers come from the Anthropic Messages API with the user's own k
 follow-ups stay in the popover and threads are saved to a local, per-conversation history.
 
 Since 1.2.0 it also has a PDF reader page (`reader.html`, pdf.js): open, render, navigate, zoom,
-remember, recents, dark mode, two-page. No popover, selection toolbar or API call there yet.
+remember, recents, dark mode, two-page. Since 1.3.0 a text selection there gets the same
+Explain/Ask toolbar and popover, with a window of pages around the highlight as context. Not there
+yet: saved threads, history, box-select, margin markers (Phase 8b).
 
 ## Hard constraints (never change these)
 
@@ -33,34 +35,44 @@ remember, recents, dark mode, two-page. No popover, selection toolbar or API cal
 - `public/_locales/<lang>/messages.json` — every user-visible string (en, de). `src/lib/i18n.ts` —
   `t(key, substitutions?)` over `chrome.i18n` with typed keys and an English fallback.
 - `package.json` — scripts: `dev`, `build`, `zip`, `check` (typecheck + lint + test), `icons`,
-  `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`).
+  `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`), `check:chrome`.
+  `pnpm-workspace.yaml` — `allowBuilds` (esbuild, sharp): pnpm 12 ignores the `pnpm` field of
+  `package.json`.
 - `src/entrypoints/background.ts` — service worker: streaming port, one-shot messages, action click.
 - `src/entrypoints/claude.content.ts` — content script on `https://claude.ai/*`: builds the chat
   `Surface`, mounts the shadow-root UI; Ctrl/Cmd+Shift+D structure dump hotkey.
-- `src/entrypoints/options/` — settings page: key, model, context slider, web search, clear history.
+- `src/entrypoints/options/` — settings page: key, model, context slider, PDF context slider, web
+  search, clear history.
 - `src/entrypoints/reader/` — PDF reader page (unlisted `reader.html`): `App.tsx` (open flows,
-  recents, theme, page-wide keys, wheel and drop), `Toolbar.tsx`, `Menu.tsx`, `EmptyState.tsx`.
+  recents, theme, page-wide keys, wheel and drop, mounting the shared UI), `Toolbar.tsx`,
+  `Menu.tsx`, `EmptyState.tsx`.
 - `src/lib/reader/` — `pdf.ts` (the only `getDocument`), `viewer.ts` (`ReaderViewer` over pdf.js),
   `db.ts` (IndexedDB records), `doc-id.ts`, `view-state.ts`, `zoom.ts`, `theme.ts`, `files.ts`
-  (picker, drop, handles), `errors.ts`, `relative-time.ts`.
+  (picker, drop, handles), `errors.ts`, `relative-time.ts`. Side questions: `selection.ts`
+  (selection → `DocumentContext`), `page-window.ts`, `page-text.ts`, `page-image.ts`,
+  `context-plan.ts` (image limit, token ceiling), `document-context.ts` (`assembleContext`),
+  `document-surface.ts` (the reader's `Surface`).
 - `src/lib/api/` — `claude-client.ts` (fetch + SSE stream, `Block` content, web search tool,
-  citations → sources), `sse.ts` (parser), `errors.ts` (`ApiError` kinds), `prompts.ts` (system/user
-  prompts, `buildRequest`).
+  citations → sources), `sse.ts` (parser), `errors.ts` (`ApiError` kinds), `prompts.ts` (chat
+  system/user prompts, `buildRequest`), `document-prompts.ts` (PDF prompts and request layout).
 - `src/lib/context/` — `adapter.ts` (types), `claude-ai.ts` (DOM adapter, `CLAUDE_AI_SELECTORS`),
   `naive.ts` (fallback), `budget.ts` (token estimate, trimming order), `dump.ts` (structure dump).
 - `src/lib/messaging/` — `protocol.ts` (message types, port name), `port.ts` (content-side
   stream client), `handlers.ts` (background-side handlers).
-- `src/lib/storage/settings.ts` — settings (key, model, context level, `webSearch`, `readerTheme`)
-  and context levels. `src/lib/history/store.ts` — saved threads, 50 per conversation, 300 total, eviction when
-  storage is full.
+- `src/lib/storage/settings.ts` — settings (key, model, context level, `webSearch`, `readerTheme`,
+  `readerContext`) and context levels. `src/lib/history/` — `store.ts` (saved threads, 50 per
+  conversation, 300 total, eviction when storage is full), `surface-history.ts` (`SurfaceHistory`:
+  what a surface with a history provides), `chat-history.ts` (the claude.ai one, over `store.ts`).
 - `src/lib/brand.ts` — product name; `_locales/en` `appName`/`appDescription` must match (tested).
 - `src/ui/` — `surface.ts` (`Surface`, the one page-specific input), `App.tsx` (selection → toolbar
   → popover orchestration), `Toolbar.tsx`, `Popover.tsx` (streaming, follow-ups, sources line, drag,
   history view), `HistoryList.tsx`, `sources.ts`, `input-guard.ts`, `dom.ts` (shadow-DOM event
-  helpers), `position.ts`, `styles.css`.
+  helpers), `position.ts`, `styles.css`, `mount.ts` (`mountUi`, for pages of the extension).
 - `tests/` — `setup.ts` (in-memory `chrome` fake for Vitest), `quota.ts` (storage quota and
   failed-write fakes), `ui-harness.ts` (fake surface and fake stream for the component tests, which
   run on happy-dom with `preact/test-utils`); `*.test.ts` files sit beside modules.
+- `tests/chrome/` — real-Chrome suites over CDP (`reader`, `claude`, `ask`), run by
+  `pnpm check:chrome`, not part of `pnpm check`. Its `README.md` lists what cost a debugging round.
 - `docs/dom-docs/` — real claude.ai DOM structure dumps (2026-10-21). Ground truth for every
   selector in `claude-ai.ts`: recalibrate from a fresh dump, never from guesses.
 - `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs; `scripts/icons.mjs` renders the PNGs.
@@ -107,14 +119,20 @@ remember, recents, dark mode, two-page. No popover, selection toolbar or API cal
   is inside our shadow root: the page never sees the event, default actions still happen. Only
   Enter (submit) and Escape (close) are owned; the Ask input is uncontrolled, read through a ref.
 - **`Surface` (`src/ui/surface.ts`) is the UI's only page-specific input.** The entrypoint builds
-  one object and passes it down: `adapter`, `buildRequest(ctx, mode, question, config, sideThread)`,
-  `historySourceId()` and `inputGuard`. `App` and `Popover` import nothing from
-  `claude-ai.ts`/`naive.ts`, never call `buildRequest` from `prompts.ts` directly and never read
-  `location`, so a second surface (the planned PDF reader page) can mount them unchanged.
-  `claude.content.ts` builds the chat surface from the existing adapter, `buildRequest` and
-  `conversationIdFromPathname`. With `inputGuard: false` no guard is installed and the popover
-  handles Enter (submit) and Escape (close) on its own elements. The `open-history` listener stays
-  in `App.tsx`, so every surface that mounts `App` receives it.
+  one object and passes it down. `App` and `Popover` import nothing from `claude-ai.ts`/`naive.ts`,
+  never call a request builder directly and never read `location`, so the claude.ai content script
+  and the PDF reader mount them unchanged. `claude.content.ts` builds the chat surface from the
+  existing adapter, `buildRequest`, `conversationIdFromPathname` and `chatHistory`.
+  `Surface<C>` is generic over its context (anything with a `highlight: string`): `adapter`,
+  `buildRequest(ctx, mode, question, config, sideThread)`, `historySourceId()`, `inputGuard`, and
+  optionally `history`, `onViewChange`, `onAnswer`. `buildRequest` may return a Promise: the popover
+  shows the waiting state while it resolves and the `errorPrepareRequest` state if it rejects, and
+  drops a request that was built after the popover closed. The result may carry a `notice`, shown
+  as one muted line. Without `history` (`SurfaceHistory`; `chat-history.ts` for claude.ai) there is
+  no History button, nothing is saved and `App` does not listen for `open-history`. `onViewChange`
+  lets a surface say its page moved, which removes the toolbar; `onAnswer` receives the usage of
+  each answer. With `inputGuard: false` no guard is installed and the popover handles Enter
+  (submit) and Escape (close) on its own elements.
 - **`closest()` order in `findRow`.** `[data-transcript-row]` is an inner wrapper nested inside
   the real `[data-testid="transcript-row"]`. Try the primary selector on the whole ancestor chain
   before any fallback; interleaving per ancestor matches the inner wrapper and loses `data-index`.
@@ -162,12 +180,61 @@ remember, recents, dark mode, two-page. No popover, selection toolbar or API cal
   pixels off and would creep with every reopen. For 3 s each `pagerendered` puts the view back, until
   the user acts or something else scrolls; nothing is saved meanwhile. `view.page` is the toolbar's
   page, `top`/`left` are PDF points relative to it.
-- **Reader and key.** The reader never reads `settings`: `get-config` carries `hasApiKey` and
-  `readerTheme`, `set-reader-theme` stores the theme, so no second page handles the key.
+- **Reader and key.** The reader never reads `settings`: `get-config` carries `hasApiKey`,
+  `readerTheme` and `readerContext`, `set-reader-theme` stores the theme, so no second page handles
+  the key.
 - **Reader chrome.** The toolbar `preventDefault`s mousedown (not on the page field) so focus and
   selection stay in the document and scrolling keys work after a click. `.rd-stage` and `.rd-viewer`
   are stacking contexts: pdf.js's loading overlay has its own z-index and otherwise covers the menus.
   Dark pages are `invert(0.9) hue-rotate(180deg)` on the page canvas, images included (by decision).
+- **Themes by attribute, through a container style query (`styles.css`).** `:host` sets
+  `--st-theme` (light; dark under `prefers-color-scheme: dark`; `data-theme="light"` or `"dark"` on
+  the host overrides both) and the dark rules sit unchanged inside
+  `@container style(--st-theme: dark)`. Chosen over rewriting each dark selector because selectors,
+  order and specificity stay exactly as they were, so claude.ai, which sets no attribute, looks the
+  same: `tests/chrome/claude.mjs` compares 70 computed-colour snapshots with `claude-colours.json`,
+  recorded before the change.
+- **Extension pages mount the UI with `mountUi` (`src/ui/mount.ts`).** A plain `attachShadow` host
+  with the same tag (`dom.ts` recognises our UI by it) and the stylesheet as `styles.css?inline`;
+  WXT's shadow-root helper is for content scripts. `setTheme` forces the reader's theme, `reset()`
+  remounts `App` when another document opens. Vitest needs `css.include` for the inline import.
+- **The reader is a surface without history (`document-surface.ts`).** `historySourceId()` is
+  undefined and `inputGuard` is false. The reader's page-wide key and wheel handlers still
+  `preventDefault` their shortcuts but do nothing while the event comes from our UI, so typing a
+  question never zooms, scrolls or opens the file picker. Nothing is read from the PDF or sent
+  until Explain is clicked or a question is submitted.
+- **What a PDF question carries (`page-window.ts`, `context-plan.ts`, `document-context.ts`).**
+  `readerContext` indexes the stops 1, 3, 5, 10, 20 pages and whole document (default 5 pages). A
+  window of N pages has `max(1, floor((N−1)/3))` pages after the current one and the rest before;
+  at a document edge the unused pages go to the other side. The current page always goes as an
+  image (WebP, quality 0.8, long edge 1568 px) plus its text; other pages go as text, or as an
+  image when they have no text layer (under 16 characters). At most 20 images, nearest pages
+  first; a scanned page beyond that is listed as omitted. Ceiling: 90,000 estimated input tokens
+  (text at chars/3.5, an image at `ceil(w/28) × ceil(h/28)`), because Haiku 5.5 input costs five
+  times more once the whole prompt passes 100,000 tokens; over it the farthest pages are dropped,
+  never the current page or the highlight. Whole document only when all of it fits both limits,
+  otherwise the 20-page window plus the notice line.
+- **Page text is cached per `(docId, page)`** in a second IndexedDB store (`pageText`, with
+  `hasText`; `DB_VERSION` 2), written only for a stored document and removed with it. Text is
+  extracted only for the pages a request needs; the whole-document check stops reading as soon as
+  the document cannot fit.
+- **Document request layout and caching (`document-prompts.ts`).** First user message: each page
+  image preceded by a one-line label (current page first, then scanned pages in page order), then
+  one text block with `<document>`, the `<page>` entries, `<highlight page>` and the instruction.
+  That last block carries the only `cache_control`: it ends the part that stays identical for the
+  life of a popover. The surface assembles the pages once per selection (a `WeakMap` keyed by the
+  context object), so every follow-up resends that message byte for byte and reads it from the
+  prompt cache instead of paying for the pages again. Known limit: a follow-up after Explain
+  switches to the Ask system prompt, as on claude.ai, and the system prompt comes before the
+  messages in the cache prefix, so that first follow-up writes a new entry; later ones read it.
+  The chat prompts are untouched; the two web-search sentences are one shared constant
+  (`GROUNDING_SEARCH`) with the same on/off rule.
+- **Reader logging is counters only.** After each answer the reader calls `console.debug` with
+  input, output, cache read, cache write, image count and pages included. Never text.
+- **Real-Chrome checks (`tests/chrome/`).** `pnpm check:chrome` builds, then drives the unpacked
+  build over CDP: the reader, a stand-in claude.ai page, and side questions in the reader with
+  `api.anthropic.com` intercepted in the service worker and answered by a canned stream (no key,
+  no network). Kept out of `pnpm check` because it needs Chrome and takes minutes.
 
 ## Workflow
 
@@ -181,9 +248,10 @@ remember, recents, dark mode, two-page. No popover, selection toolbar or API cal
   (with a translator description) and use `t()`. English is the reference catalog: another locale
   may lag behind it (missing keys fall back to English; the reader is English only) but must not
   carry a key English lacks; `i18n.test.ts` checks that and placeholders. Prompts in `prompts.ts`
-  are not UI strings and stay English.
-- Git tags `phase-0` … `phase-7` mark accepted states. A tag may be moved only for a hotfix to that
-  same phase before the next phase starts; after that it is frozen.
+  and `document-prompts.ts` are not UI strings and stay English.
+- Git tags `phase-0` … `phase-8a` mark accepted states. A tag may be moved only for a hotfix to
+  that same phase before the next phase starts; after that it is frozen.
+- `pnpm check:chrome` must pass before tagging a phase that touches the reader or the shared UI.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
   exported signatures; test results; deviations from the brief and why; unsure/guessed (be
   specific); dependencies wanted but not added; plus anything the brief asked to see verbatim.
@@ -197,5 +265,8 @@ remember, recents, dark mode, two-page. No popover, selection toolbar or API cal
 - Passive row cache for the virtualized transcript: backlog, not planned.
 - storage.local is readable by content scripts; key isolation is by code path. Hardening: route
   history through the background and set the access level to trusted contexts.
-- Reader: password-protected PDFs, search and outline (Phase 9), the popover (Phase 8), touch pinch;
-  `docs/PRIVACY.md` and `docs/STORE_LISTING.md` do not cover it yet (1.2.0 is not for the store).
+- Reader: saved threads, history, box-select and margin markers (Phase 8b); the toolbar icon on a
+  reader tab and the popover's PDF reader button open another reader tab; password-protected PDFs,
+  search and outline (Phase 9); touch pinch. `docs/PRIVACY.md` and `docs/STORE_LISTING.md` do not
+  cover the reader yet, including that page text and page images go to the API with a question
+  (1.3.0 is not for the store).

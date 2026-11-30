@@ -5,8 +5,8 @@ with **Explain** / **Ask**, and stream the answer into a small popover — a sub
 main conversation, without touching it. Follow-ups continue in the same popover, and threads are
 saved to a local history per conversation. Answers use your own Anthropic API key (BYOK).
 
-It also carries a PDF reader page of its own (1.2.0: a plain reader; side questions about a PDF
-come in a later version).
+It also carries a PDF reader page of its own. Since 1.3.0 the same Explain / Ask works on text
+you select in a PDF, with the pages around your highlight as context.
 
 ## Prerequisites
 
@@ -26,6 +26,11 @@ come in a later version).
 | `pnpm typecheck` | `tsc --noEmit`                                                      |
 | `pnpm lint`      | ESLint                                                              |
 | `pnpm check`     | typecheck + lint + test                                             |
+
+`pnpm check:chrome` builds and then drives the unpacked extension in a real, headless Chrome
+(the reader, a stand-in claude.ai page, side questions in the reader with the API answered
+locally). It needs Chrome, takes a few minutes and is not part of `pnpm check`; see
+[tests/chrome/README.md](tests/chrome/README.md).
 
 ## Load the unpacked extension
 
@@ -69,8 +74,18 @@ Open it with the toolbar icon on any tab that is not claude.ai, with **Open PDF 
 settings page, or with the page button in the popover header. It opens in a new tab.
 
 - **Opening:** drop a PDF anywhere on the page, or use **Open PDF** (`Ctrl/Cmd+O`). The file is read
-  from your disk and never uploaded: pdf.js and everything it needs (fonts, character maps, image
-  decoders) ship inside the extension.
+  from your disk: pdf.js and everything it needs (fonts, character maps, image decoders) ship
+  inside the extension. Opening and reading a PDF sends nothing anywhere.
+- **Side questions (1.3.0):** select text on a page and choose **Explain** or **Ask**, as on
+  claude.ai. The answer streams into a popover next to the selection, follow-ups stay in it, and
+  the popover follows the reader's theme. Only when you click Explain or submit a question, the
+  extension sends this to the Anthropic API with your key: your highlight, a picture of the page
+  you are on, and the text of the pages around it. A page without a text layer (a scan) is sent
+  as a picture instead, at most 20 pictures per question. **PDF context** in the settings sets how
+  many pages go along: 1, 3, 5 (default), 10, 20, or the whole document when it is small enough;
+  a document that is too large falls back to 20 pages and the popover says so. A page picture
+  costs about 2,200 to 2,500 input tokens. Follow-ups in the same popover resend the same pages
+  unchanged, so the API can serve them from its prompt cache at a reduced price.
 - **Reading:** continuous scroll, selectable text, working links (links that leave the document
   open in a new tab). Page field with previous and next, zoom buttons and a zoom menu (Automatic,
   Fit width, Fit page, 50% to 300%), and a layout menu (single page, two pages, two pages with the
@@ -84,7 +99,13 @@ settings page, or with the page button in the popover header. It opens in a new 
   reopened, or after the tab is reloaded.
 - **Theme:** the toolbar button switches between following the system, light and dark.
 
-Known limitations in 1.2.0:
+Known limitations in 1.3.0:
+
+- Side questions in the reader are not saved yet: closing the popover discards the thread, and
+  there is no history in the reader. Only selected text can be asked about, not a region of a
+  page.
+- On a reader tab the toolbar icon, and the page button in the popover header, open another
+  reader tab.
 
 - Dark mode darkens a page by inverting it, so photos and figures are inverted too, and text edges
   can show faint colour fringes on some displays.
