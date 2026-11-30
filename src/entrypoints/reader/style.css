@@ -19,6 +19,23 @@
   --rd-selection: rgb(0 90 255 / 0.22);
 }
 
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --rd-bg: #121212;
+  --rd-surface: #262626;
+  --rd-text: #ececec;
+  --rd-border: rgba(255, 255, 255, 0.14);
+  --rd-border-strong: rgba(255, 255, 255, 0.24);
+  --rd-line: rgba(255, 255, 255, 0.1);
+  --rd-hover: rgba(255, 255, 255, 0.08);
+  --rd-accent: #8e7ce9;
+  --rd-accent-soft: rgba(142, 124, 233, 0.22);
+  --rd-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  --rd-page-edge: rgba(255, 255, 255, 0.14);
+  /* Brighter than pdf.js's default so a selection stays visible on a darkened page. */
+  --rd-selection: rgb(110 160 255 / 0.4);
+}
+
 html,
 body {
   height: 100%;
@@ -272,6 +289,18 @@ body {
 
 .pdfViewer .canvasWrapper .selection {
   background: var(--rd-selection);
+}
+
+/* Dark pages: the page canvas is inverted and its hues turned back, so paper becomes dark
+   grey, ink becomes light and colours keep their hue. Images are inverted too (known
+   limitation of this version). Text layer, selection and links sit above the canvas and are
+   not filtered. */
+:root[data-theme='dark'] .pdfViewer {
+  --page-bg-color: #1a1a1a;
+}
+
+:root[data-theme='dark'] .pdfViewer .page canvas {
+  filter: invert(0.9) hue-rotate(180deg);
 }
 
 .rd-empty {

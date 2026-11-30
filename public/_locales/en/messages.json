@@ -414,6 +414,18 @@
     "message": "Two pages with cover alone",
     "description": "Page layout menu item: page 1 on its own, then pages 2 and 3 side by side, like a printed book."
   },
+  "readerThemeSystem": {
+    "message": "Theme: follows system",
+    "description": "Tooltip of the theme button when the reader follows the operating system's light or dark setting. Clicking switches the theme."
+  },
+  "readerThemeLight": {
+    "message": "Theme: light",
+    "description": "Tooltip of the theme button when the reader is set to always light."
+  },
+  "readerThemeDark": {
+    "message": "Theme: dark",
+    "description": "Tooltip of the theme button when the reader is set to always dark."
+  },
   "readerSettings": {
     "message": "Settings",
     "description": "Tooltip of the reader toolbar button that opens the extension's settings page."

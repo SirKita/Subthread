@@ -59,6 +59,35 @@ Dev helpers: `Ctrl/Cmd+Shift+D` with a selection copies a structure-only DOM dum
 text) for selector calibration; set `DEBUG = true` in `src/entrypoints/claude.content.ts` or
 `src/ui/input-guard.ts` for verbose logging with a `[subthread]` prefix.
 
+## PDF reader
+
+- **Opening:** drop a PDF anywhere on the page, or use **Open PDF** (`Ctrl/Cmd+O`). The file is read
+  from your disk and never uploaded: pdf.js and everything it needs (fonts, character maps, image
+  decoders) ship inside the extension.
+- **Reading:** continuous scroll, selectable text, working links (links that leave the document
+  open in a new tab). Page field with previous and next, zoom buttons and a zoom menu (Automatic,
+  Fit width, Fit page, 50% to 300%), and a layout menu (single page, two pages, two pages with the
+  cover alone).
+- **Keyboard and mouse:** `Ctrl/Cmd` with `+`, `-` and `0` zoom the document instead of the
+  browser. `Ctrl/Cmd` + wheel and a trackpad pinch zoom around the pointer. Arrow keys, Page
+  Up/Down, Space, Home and End scroll as usual.
+- **Remembering:** page, position, zoom and layout are saved per document and restored when it is
+  opened again. The empty reader lists up to 20 recent files with the page reached. The reader keeps
+  a handle to each file, not a copy, so Chrome may ask once for access when a recent file is
+  reopened, or after the tab is reloaded.
+- **Theme:** the toolbar button switches between following the system, light and dark.
+
+Known limitations in 1.2.0:
+
+- Dark mode darkens a page by inverting it, so photos and figures are inverted too, and text edges
+  can show faint colour fringes on some displays.
+- Password-protected PDFs are not supported yet. Forms cannot be filled in and annotations cannot
+  be edited.
+- No search and no outline yet.
+- A file dropped from a folder Chrome protects (for example the temp folder, where mail programs
+  often put attachments) opens normally but cannot be reopened from the recent files with one
+  click: Chrome refuses the stored handle there, so the reader asks you to pick the file again.
+
 ## Testing a locale
 
 The UI follows the browser's UI language (`chrome.i18n`). English and German ship today, in

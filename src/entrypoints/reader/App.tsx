@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { BRAND } from '../../lib/brand';
 import { t, type MessageKey } from '../../lib/i18n';
-import { sendGetConfig, sendOpenOptions } from '../../lib/messaging/protocol';
+import { sendGetConfig, sendOpenOptions, sendSetReaderTheme } from '../../lib/messaging/protocol';
 import {
   clearDocuments,
   deleteDocument,
@@ -29,11 +29,14 @@ import {
   type PickedFile,
 } from '../../lib/reader/files';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
+import { nextTheme, resolveTheme } from '../../lib/reader/theme';
 import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
 import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
 import { DEFAULT_ZOOM, shortcutFor, wheelZoomFactor } from '../../lib/reader/zoom';
+import type { ReaderTheme } from '../../lib/storage/settings';
 import { EmptyState } from './EmptyState';
 import { Close } from './icons';
+import { applyTheme, systemDarkQuery } from './theme-dom';
 import { Toolbar } from './Toolbar';
 
 interface OpenDocument {
@@ -69,7 +72,7 @@ function rememberInHash(docId: string | null): void {
   history.replaceState(null, '', docId ? HASH_PREFIX + docId : location.pathname);
 }
 
-export function App() {
+export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   const [doc, setDoc] = useState<OpenDocument | null>(null);
   const [status, setStatus] = useState<ViewerStatus | null>(null);
   /** True until the page has decided whether a reload can reopen its document. */
@@ -80,6 +83,8 @@ export function App() {
   /** A document a reload could not reopen: shown first in the recent files. */
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
+  const [theme, setTheme] = useState<ReaderTheme>(initialTheme);
+  const [systemDark, setSystemDark] = useState(() => systemDarkQuery().matches);
   const [dragging, setDragging] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -97,6 +102,18 @@ export function App() {
   /** Counts open attempts so a slow one cannot replace a newer one. */
   const attemptRef = useRef(0);
 
+  // ---- theme: the stored choice against the OS, live ----
+  useEffect(() => {
+    const query = systemDarkQuery();
+    const onChange = (): void => setSystemDark(query.matches);
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    applyTheme(theme, resolveTheme(theme, systemDark));
+  }, [theme, systemDark]);
+
   // ---- settings the reader may see (never the key), refreshed when the tab comes back ----
   useEffect(() => {
     const refresh = (): void => {
@@ -104,6 +121,7 @@ export function App() {
         .then((config) => {
           if (!config) return;
           setHasApiKey(config.hasApiKey);
+          setTheme(config.readerTheme);
         })
         .catch(() => {});
     };
@@ -366,6 +384,12 @@ export function App() {
     // eslint note: the handlers reach state through refs, so one registration is enough.
   }, []);
 
+  function cycleTheme(): void {
+    const next = nextTheme(theme, systemDark);
+    setTheme(next);
+    sendSetReaderTheme(next);
+  }
+
   const orderedRecents = pinnedId
     ? [...recents].sort((a, b) => Number(b.docId === pinnedId) - Number(a.docId === pinnedId))
     : recents;
@@ -376,12 +400,14 @@ export function App() {
       <Toolbar
         docName={doc?.name ?? null}
         status={doc ? status : null}
+        theme={theme}
         onPage={(page) => viewerRef.current?.goToPage(page)}
         onPreviousPage={() => viewerRef.current?.previousPage()}
         onNextPage={() => viewerRef.current?.nextPage()}
         onZoomStep={(direction) => viewerRef.current?.zoomStep(direction)}
         onZoom={(zoom) => viewerRef.current?.setZoom(zoom)}
         onSpread={(spread) => viewerRef.current?.setSpread(spread)}
+        onTheme={cycleTheme}
         onOpen={() => void chooseFile()}
         onSettings={sendOpenOptions}
         onDone={() => viewerRef.current?.focus()}

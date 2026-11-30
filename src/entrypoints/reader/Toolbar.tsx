@@ -1,9 +1,22 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { t } from '../../lib/i18n';
+import { t, type MessageKey } from '../../lib/i18n';
 import type { Spread, Zoom } from '../../lib/reader/view-state';
 import type { ViewerStatus } from '../../lib/reader/viewer';
 import { ZOOM_LEVELS, zoomPercent } from '../../lib/reader/zoom';
-import { CaretDown, ChevronDown, ChevronUp, FolderOpen, Gear, Layout, Minus, Plus } from './icons';
+import type { ReaderTheme } from '../../lib/storage/settings';
+import {
+  AutoTheme,
+  CaretDown,
+  ChevronDown,
+  ChevronUp,
+  FolderOpen,
+  Gear,
+  Layout,
+  Minus,
+  Moon,
+  Plus,
+  Sun,
+} from './icons';
 import { Menu, type MenuItem } from './Menu';
 
 interface Props {
@@ -11,12 +24,14 @@ interface Props {
   docName: string | null;
   /** Page, zoom and layout of the open document; null when nothing is open. */
   status: ViewerStatus | null;
+  theme: ReaderTheme;
   onPage: (page: number) => void;
   onPreviousPage: () => void;
   onNextPage: () => void;
   onZoomStep: (direction: 1 | -1) => void;
   onZoom: (zoom: Zoom) => void;
   onSpread: (spread: Spread) => void;
+  onTheme: () => void;
   onOpen: () => void;
   onSettings: () => void;
   /** A menu choice or page entry is finished: give the keyboard back to the document. */
@@ -42,14 +57,20 @@ const spreadItems = (): Array<MenuItem<Spread>> => [
   { value: 'cover', label: t('readerViewCover') },
 ];
 
+const THEME_LABELS: Record<ReaderTheme, MessageKey> = {
+  system: 'readerThemeSystem',
+  light: 'readerThemeLight',
+  dark: 'readerThemeDark',
+};
+
 /**
  * The reader's own slim toolbar. Layout: document name on the left, page and zoom controls in
- * the middle, layout, open and settings on the right. The left group has room before
+ * the middle, layout, theme, open and settings on the right. The left group has room before
  * the name for the outline button and the right group has room at its start for search; both
  * arrive in Phase 9.
  */
 export function Toolbar(props: Props) {
-  const { docName, status } = props;
+  const { docName, status, theme } = props;
   const none = status === null;
 
   return (
@@ -132,6 +153,9 @@ export function Toolbar(props: Props) {
           <Layout double={!!status && status.spread !== 'single'} />
           <CaretDown />
         </Menu>
+        <IconButton label={t(THEME_LABELS[theme])} onClick={props.onTheme}>
+          {theme === 'system' ? <AutoTheme /> : theme === 'dark' ? <Moon /> : <Sun />}
+        </IconButton>
         <IconButton label={t('readerOpenPdf')} onClick={props.onOpen}>
           <FolderOpen />
         </IconButton>
