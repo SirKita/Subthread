@@ -453,5 +453,22 @@
   "readerErrorDismiss": {
     "message": "Dismiss",
     "description": "Tooltip of the button that closes an error message in the reader."
+  },
+
+  "popoverReader": {
+    "message": "PDF reader",
+    "description": "Tooltip/accessible name of the popover header button that opens the PDF reader in a new tab."
+  },
+  "optionsReader": {
+    "message": "PDF reader",
+    "description": "Heading of the settings section about the built-in PDF reader."
+  },
+  "optionsReaderHint": {
+    "message": "Read a PDF from your computer in its own tab. The file stays on your device.",
+    "description": "Short explanation under the PDF reader heading on the settings page."
+  },
+  "optionsOpenReader": {
+    "message": "Open PDF reader",
+    "description": "Button on the settings page that opens the PDF reader in a new tab."
   }
 }

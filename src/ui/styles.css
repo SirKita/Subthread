@@ -104,6 +104,21 @@
   background: rgba(0, 0, 0, 0.06);
 }
 
+/* The PDF reader button is a drawing, not a glyph: size it like its text neighbours. */
+.st-reader {
+  display: inline-flex;
+  align-items: center;
+}
+
+.st-reader svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .st-body {
   padding: 10px 12px;
   overflow-y: auto;

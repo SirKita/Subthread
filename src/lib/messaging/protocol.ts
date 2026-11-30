@@ -70,6 +70,11 @@ export interface OpenOptionsRequest {
   type: 'open-options';
 }
 
+/** Open the PDF reader in a new tab. Handled in the background: content scripts cannot. */
+export interface OpenReaderRequest {
+  type: 'open-reader';
+}
+
 /** Background -> content script (via tabs.sendMessage from the action button). */
 export interface OpenHistoryMessage {
   type: 'open-history';
@@ -103,6 +108,11 @@ export function sendTestConnection(): Promise<TestConnectionResponse> {
 
 export function sendOpenOptions(): void {
   const request: OpenOptionsRequest = { type: 'open-options' };
+  void chrome.runtime.sendMessage(request);
+}
+
+export function sendOpenReader(): void {
+  const request: OpenReaderRequest = { type: 'open-reader' };
   void chrome.runtime.sendMessage(request);
 }
 

@@ -1,7 +1,15 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WEB_SEARCH_TOOL } from '../api/claude-client';
 import { getSettings, setSettings } from '../storage/settings';
-import { handleAsk, handleGetConfig, handleSetReaderTheme, handleTestConnection } from './handlers';
+import {
+  handleActionClick,
+  handleAsk,
+  handleGetConfig,
+  handleSetReaderTheme,
+  handleTestConnection,
+  openReader,
+  READER_PAGE,
+} from './handlers';
 import type { AskMessage, BackgroundToContent } from './protocol';
 
 const encoder = new TextEncoder();
@@ -221,6 +229,60 @@ describe('handleGetConfig', () => {
     expect((await handleGetConfig()).readerTheme).toBe('dark');
     await setSettings({ readerTheme: 'neon' as never });
     expect((await handleGetConfig()).readerTheme).toBe('system');
+  });
+});
+
+describe('toolbar icon and the PDF reader', () => {
+  const READER_URL = `chrome-extension://test-id/${READER_PAGE}`;
+  type TabsFake = {
+    create: ReturnType<typeof vi.fn>;
+    sendMessage: ReturnType<typeof vi.fn>;
+  };
+  const fake = chrome as unknown as { tabs?: TabsFake; runtime: { getURL?: unknown } };
+  let tabs: TabsFake;
+
+  beforeEach(() => {
+    tabs = { create: vi.fn(async () => ({})), sendMessage: vi.fn(async () => undefined) };
+    fake.tabs = tabs;
+    fake.runtime.getURL = (path: string) => `chrome-extension://test-id/${path}`;
+  });
+
+  afterEach(() => {
+    delete fake.tabs;
+    delete fake.runtime.getURL;
+  });
+
+  it('openReader opens the reader page of this extension in a new tab', async () => {
+    await openReader();
+    expect(tabs.create).toHaveBeenCalledExactlyOnceWith({ url: READER_URL });
+  });
+
+  it('on a claude.ai tab the icon opens history there and no reader tab', async () => {
+    await handleActionClick({ id: 7 });
+    expect(tabs.sendMessage).toHaveBeenCalledExactlyOnceWith(7, { type: 'open-history' });
+    expect(tabs.create).not.toHaveBeenCalled();
+  });
+
+  it('on any other tab, where nothing receives the message, the icon opens the reader', async () => {
+    tabs.sendMessage.mockRejectedValue(
+      new Error('Could not establish connection. Receiving end does not exist.'),
+    );
+    await handleActionClick({ id: 8 });
+    expect(tabs.create).toHaveBeenCalledExactlyOnceWith({ url: READER_URL });
+  });
+
+  it('without a tab id the icon opens the reader', async () => {
+    await handleActionClick({});
+    expect(tabs.sendMessage).not.toHaveBeenCalled();
+    expect(tabs.create).toHaveBeenCalledExactlyOnceWith({ url: READER_URL });
+  });
+
+  it('never opens the options page any more', async () => {
+    const openOptionsPage = vi.fn();
+    (chrome.runtime as unknown as { openOptionsPage: unknown }).openOptionsPage = openOptionsPage;
+    tabs.sendMessage.mockRejectedValue(new Error('no receiver'));
+    await handleActionClick({ id: 9 });
+    expect(openOptionsPage).not.toHaveBeenCalled();
   });
 });
 

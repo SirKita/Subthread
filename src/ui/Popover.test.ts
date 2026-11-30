@@ -173,6 +173,24 @@ describe('Popover', () => {
     expect(port.disconnected).toBe(true);
   });
 
+  it('the header has a PDF reader button that asks the background to open the reader', async () => {
+    const ui = await mountLight(
+      h(Popover, { surface: fakeSurface(), mode: 'ask', ctx: CTX, rect: RECT, onClose: () => {} }),
+    );
+    const sendMessage = vi.spyOn(chrome.runtime, 'sendMessage');
+
+    const button = ui.query<HTMLButtonElement>('.st-header button.st-reader')!;
+    expect(button.title).toBe('PDF reader');
+    expect(button.getAttribute('aria-label')).toBe('PDF reader');
+    button.click();
+
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ type: 'open-reader' });
+    // One new button, nothing else moved: history, reader, settings, close.
+    expect(
+      [...ui.root.querySelectorAll<HTMLButtonElement>('.st-header button')].map((b) => b.title),
+    ).toEqual(['History', 'PDF reader', 'Settings', 'Close']);
+  });
+
   it('shows a notice when the thread cannot be saved and keeps the answer on screen', async () => {
     const quota = limitStorage(0); // storage is full: no write fits
     cleanups.push(quota.restore);

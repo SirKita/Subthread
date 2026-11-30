@@ -2,7 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { BRAND } from '../../lib/brand';
 import { clearAll, countAll } from '../../lib/history/store';
 import { t, uiLanguage, type MessageKey } from '../../lib/i18n';
-import { sendTestConnection } from '../../lib/messaging/protocol';
+import { sendOpenReader, sendTestConnection } from '../../lib/messaging/protocol';
 import {
   CONTEXT_LEVELS,
   contextLevelForTokens,
@@ -192,6 +192,16 @@ export function App() {
             </button>
           </div>
         )}
+      </section>
+
+      <section class="history-section">
+        <h2>{t('optionsReader')}</h2>
+        <p class="hint">{t('optionsReaderHint')}</p>
+        <div class="actions">
+          <button type="button" onClick={() => sendOpenReader()}>
+            {t('optionsOpenReader')}
+          </button>
+        </div>
       </section>
     </main>
   );

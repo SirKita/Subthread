@@ -47,8 +47,8 @@ The extension's sole network destination is `https://api.anthropic.com`.
 ## Using it
 
 Select text in a Claude response on claude.ai → **Explain** streams immediately, **Ask** takes a
-question first. Ask follow-ups in the same popover. The toolbar icon (or the ☰ button in the
-popover) opens the saved history for the current conversation.
+question first. Ask follow-ups in the same popover. On a claude.ai tab the toolbar icon (or the ☰
+button in the popover) opens the saved history for the current conversation.
 
 Answers may search the web when the question needs current or verifiable specifics (Anthropic's
 server-side web search, at most three searches per answer, about a cent each on your key); the
@@ -60,6 +60,9 @@ text) for selector calibration; set `DEBUG = true` in `src/entrypoints/claude.co
 `src/ui/input-guard.ts` for verbose logging with a `[subthread]` prefix.
 
 ## PDF reader
+
+Open it with the toolbar icon on any tab that is not claude.ai, with **Open PDF reader** on the
+settings page, or with the page button in the popover header. It opens in a new tab.
 
 - **Opening:** drop a PDF anywhere on the page, or use **Open PDF** (`Ctrl/Cmd+O`). The file is read
   from your disk and never uploaded: pdf.js and everything it needs (fonts, character maps, image

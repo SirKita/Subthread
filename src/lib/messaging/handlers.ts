@@ -6,8 +6,35 @@ import type {
   AskMessage,
   BackgroundToContent,
   ExtensionConfig,
+  OpenHistoryMessage,
   TestConnectionResponse,
 } from './protocol';
+
+/** The unlisted PDF reader page (src/entrypoints/reader/). */
+export const READER_PAGE = 'reader.html';
+
+/** Open the PDF reader in a new tab. Needs no permission: the page is the extension's own. */
+export async function openReader(): Promise<void> {
+  await chrome.tabs.create({ url: chrome.runtime.getURL(READER_PAGE) });
+}
+
+/**
+ * Toolbar icon. On a claude.ai tab the content script answers the message and shows the
+ * history of that conversation. Anywhere else nothing answers (no content script, or a page
+ * of ours with no listener), and the icon opens the PDF reader in a new tab instead.
+ */
+export async function handleActionClick(tab: { id?: number }): Promise<void> {
+  if (tab.id == null) {
+    await openReader();
+    return;
+  }
+  const message: OpenHistoryMessage = { type: 'open-history' };
+  try {
+    await chrome.tabs.sendMessage(tab.id, message);
+  } catch {
+    await openReader();
+  }
+}
 
 /** Stream an answer for an "ask" message, forwarding deltas via `post`. */
 export async function handleAsk(

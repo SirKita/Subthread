@@ -1,28 +1,18 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import {
+  handleActionClick,
   handleAsk,
   handleGetConfig,
   handleSetReaderTheme,
   handleTestConnection,
+  openReader,
 } from '../lib/messaging/handlers';
 import { PORT_NAME } from '../lib/messaging/protocol';
-import type {
-  BackgroundToContent,
-  ContentToBackground,
-  OpenHistoryMessage,
-} from '../lib/messaging/protocol';
+import type { BackgroundToContent, ContentToBackground } from '../lib/messaging/protocol';
 
 export default defineBackground(() => {
-  // Toolbar icon: open history in the claude.ai tab, or the options page elsewhere.
-  chrome.action.onClicked.addListener((tab) => {
-    const openOptions = () => void chrome.runtime.openOptionsPage();
-    if (tab.id == null) {
-      openOptions();
-      return;
-    }
-    const message: OpenHistoryMessage = { type: 'open-history' };
-    chrome.tabs.sendMessage(tab.id, message).catch(openOptions);
-  });
+  // Toolbar icon: history in a claude.ai tab, the PDF reader in a new tab anywhere else.
+  chrome.action.onClicked.addListener((tab) => void handleActionClick(tab));
 
   // Streaming channel: one port per content-script page, many requests per port.
   chrome.runtime.onConnect.addListener((port) => {
@@ -68,6 +58,9 @@ export default defineBackground(() => {
     }
     if (msg?.type === 'set-reader-theme') {
       void handleSetReaderTheme(msg.theme);
+    }
+    if (msg?.type === 'open-reader') {
+      void openReader();
     }
     return undefined;
   });

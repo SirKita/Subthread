@@ -8,7 +8,7 @@ import { saveThread, type SavedThread } from '../lib/history/store';
 import { t } from '../lib/i18n';
 import { streamAsk } from '../lib/messaging/port';
 import type { ErrorMessage } from '../lib/messaging/protocol';
-import { sendGetConfig, sendOpenOptions } from '../lib/messaging/protocol';
+import { sendGetConfig, sendOpenOptions, sendOpenReader } from '../lib/messaging/protocol';
 import { eventTargetElement, isEditableTarget, isWithin } from './dom';
 import { HistoryList } from './HistoryList';
 import { installInputGuard } from './input-guard';
@@ -377,6 +377,18 @@ export function Popover({
             ☰
           </button>
         )}
+        <button
+          type="button"
+          class="st-icon st-reader"
+          title={t('popoverReader')}
+          aria-label={t('popoverReader')}
+          onClick={() => sendOpenReader()}
+        >
+          {/* A sheet of paper with a folded corner and two lines of text. */}
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+            <path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13V2.5ZM9 2.5v3h3M6 8.5h4M6 11h4" />
+          </svg>
+        </button>
         <button
           type="button"
           class="st-icon"
