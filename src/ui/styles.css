@@ -4,6 +4,28 @@
   all: initial;
 }
 
+/* Theme. The OS decides, unless the host element carries data-theme="light" or "dark": the PDF
+   reader sets that from its own theme setting, claude.ai never does. The dark rules further
+   down sit in container style queries on --st-theme, so there is one copy of them, and their
+   selectors, and with them the cascade, are exactly what they were under the media query. */
+:host {
+  --st-theme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :host {
+    --st-theme: dark;
+  }
+}
+
+:host([data-theme='light']) {
+  --st-theme: light;
+}
+
+:host([data-theme='dark']) {
+  --st-theme: dark;
+}
+
 .st-toolbar,
 .st-popover {
   position: fixed;
@@ -335,7 +357,7 @@
   background: rgba(0, 0, 0, 0.05);
 }
 
-@media (prefers-color-scheme: dark) {
+@container style(--st-theme: dark) {
   .st-toolbar,
   .st-popover {
     color: #ececec;
@@ -437,7 +459,7 @@
   display: inline-block;
 }
 
-@media (prefers-color-scheme: dark) {
+@container style(--st-theme: dark) {
   .st-sources a,
   .st-sources-more {
     text-decoration-color: rgba(255, 255, 255, 0.35);

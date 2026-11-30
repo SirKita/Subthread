@@ -1,32 +1,31 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Mode } from '../lib/api/prompts';
-import type { ExtractedContext } from '../lib/context/adapter';
 import { isOwnUiEvent, isSelectionInOwnUi } from './dom';
 import { Popover } from './Popover';
-import type { Surface } from './surface';
+import type { Surface, SurfaceContext } from './surface';
 import { Toolbar } from './Toolbar';
 import type { AnchorRect } from './types';
 import { snapshotRect } from './types';
 
 const SELECTION_DEBOUNCE_MS = 100;
 
-interface ToolbarState {
-  ctx: ExtractedContext;
+interface ToolbarState<C> {
+  ctx: C;
   rect: AnchorRect;
 }
 
-type PopoverState =
-  | { id: number; kind: 'selection'; mode: Mode; ctx: ExtractedContext; rect: AnchorRect }
+type PopoverState<C> =
+  | { id: number; kind: 'selection'; mode: Mode; ctx: C; rect: AnchorRect }
   | { id: number; kind: 'history' };
 
-interface Props {
-  /** The page this UI runs on: selection adapter, request builder, history source, guard mode. */
-  surface: Surface;
+interface Props<C extends SurfaceContext> {
+  /** The page this UI runs on: selection adapter, request builder, history, guard mode. */
+  surface: Surface<C>;
 }
 
-export function App({ surface }: Props) {
-  const [toolbar, setToolbar] = useState<ToolbarState | null>(null);
-  const [popover, setPopover] = useState<PopoverState | null>(null);
+export function App<C extends SurfaceContext>({ surface }: Props<C>) {
+  const [toolbar, setToolbar] = useState<ToolbarState<C> | null>(null);
+  const [popover, setPopover] = useState<PopoverState<C> | null>(null);
   const nextId = useRef(0);
 
   useEffect(() => {
@@ -89,14 +88,19 @@ export function App({ surface }: Props) {
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('mousedown', onMouseDown, true);
     document.addEventListener('keydown', onKeyDown, true);
-    chrome.runtime.onMessage.addListener(onRuntimeMessage);
+    // Only a surface with a history has something to show for the toolbar icon.
+    const listensForHistory = !!surface.history;
+    if (listensForHistory) chrome.runtime.onMessage.addListener(onRuntimeMessage);
+    // The toolbar sits where the selection was: when the page moves under it, it goes.
+    const stopViewChanges = surface.onViewChange?.(() => setToolbar(null));
     return () => {
       window.clearTimeout(debounce);
       document.removeEventListener('mouseup', onMouseUp, true);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
-      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+      if (listensForHistory) chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+      stopViewChanges?.();
     };
   }, [surface]);
 

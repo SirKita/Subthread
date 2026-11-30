@@ -4,6 +4,7 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { buildRequest } from '../lib/api/prompts';
 import { claudeAiAdapter, conversationIdFromPathname } from '../lib/context/claude-ai';
 import { describeAncestry } from '../lib/context/dump';
+import { chatHistory } from '../lib/history/chat-history';
 import { App } from '../ui/App';
 import { HOST_TAG, isSelectionInOwnUi } from '../ui/dom';
 import type { Surface } from '../ui/surface';
@@ -11,12 +12,16 @@ import '../ui/styles.css';
 
 const DEBUG = false;
 
-/** claude.ai as a surface: DOM adapter, chat prompts, conversation id from the URL, input guard. */
+/**
+ * claude.ai as a surface: DOM adapter, chat prompts, per-conversation history with the
+ * conversation id from the URL, input guard.
+ */
 const chatSurface: Surface = {
   adapter: claudeAiAdapter,
   buildRequest: (ctx, mode, question, config, sideThread) =>
     buildRequest(ctx, mode, question, config.maxContextTokens, config.webSearch, sideThread),
   historySourceId: () => conversationIdFromPathname(window.location.pathname),
+  history: chatHistory,
   inputGuard: true,
 };
 

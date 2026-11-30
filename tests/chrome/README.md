@@ -19,6 +19,8 @@ off screen. Run them before tagging a phase that touches the reader.
   another one. Checked with Chrome 157.
 - Nothing else. No API key is used and no network access is needed: the checks open only pages
   of the extension itself, plus a stand-in for claude.ai that the script answers locally.
+  Requests to the Anthropic API are intercepted in the service worker and answered by the
+  script with a canned stream.
 
 ## Files
 
@@ -28,6 +30,13 @@ off screen. Run them before tagging a phase that touches the reader.
 | `harness.mjs` | Paths, Chrome lookup, the `check` / `skip` / `expect` runner               |
 | `cdp.mjs`     | Chrome DevTools Protocol driver over a pipe: launch, pages, input, network |
 | `reader.mjs`  | The PDF reader as a plain reader                                           |
+| `claude.mjs`  | The claude.ai UI on a stand-in page: its colours against a stored baseline |
+
+`claude-colours.json` is that baseline: the computed colours of every part of the toolbar and
+popover, in light and in dark, including hover states. A change to `src/ui/styles.css` that is
+not meant to alter claude.ai must leave it passing. When a colour change on claude.ai is
+intended, record a new baseline with `node tests/chrome/run.mjs claude --record` and review the
+diff of the JSON file.
 
 Output goes to `.output/chrome-check/` (git-ignored): `report.json` with the facts each check
 recorded, `shots/` with screenshots, the browser profiles and a generated 600-page PDF.

@@ -3,14 +3,18 @@
 //
 //   node tests/chrome/run.mjs            every suite
 //   node tests/chrome/run.mjs reader     only the named suites
+//   node tests/chrome/run.mjs claude --record   rewrite that suite's stored baseline
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { extDir, workDir } from './harness.mjs';
+import { run as claude } from './claude.mjs';
 import { run as reader } from './reader.mjs';
 
-const SUITES = { reader };
+const SUITES = { reader, claude };
 
-const wanted = process.argv.slice(2);
+const flags = process.argv.slice(2).filter((arg) => arg.startsWith('--'));
+const wanted = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
+const options = { record: flags.includes('--record') };
 const unknown = wanted.filter((name) => !(name in SUITES));
 if (unknown.length > 0) {
   console.error(`Unknown suite: ${unknown.join(', ')}. Known: ${Object.keys(SUITES).join(', ')}.`);
@@ -27,7 +31,7 @@ mkdirSync(workDir, { recursive: true });
 const report = {};
 let failures = 0;
 for (const name of wanted.length > 0 ? wanted : Object.keys(SUITES)) {
-  const suite = await SUITES[name]();
+  const suite = await SUITES[name](options);
   report[name] = { results: suite.results, facts: suite.facts };
   console.log(`\n${name}: ${suite.facts.browser ?? 'Chrome'}`);
   for (const result of suite.results) {

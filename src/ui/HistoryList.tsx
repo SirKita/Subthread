@@ -1,28 +1,27 @@
 import { useEffect, useState } from 'preact/hooks';
-import {
-  clearConversation,
-  deleteThread,
-  listThreads,
-  type SavedThread,
-} from '../lib/history/store';
+import type { SurfaceHistory, ThreadRecord } from '../lib/history/surface-history';
 import { t } from '../lib/i18n';
+import type { SurfaceContext } from './surface';
 
-interface Props {
-  conversationId?: string;
-  onOpen: (thread: SavedThread) => void;
+interface Props<C extends SurfaceContext> {
+  /** The surface's history; the list reads, deletes and clears through it. */
+  history: SurfaceHistory<C>;
+  /** Which list to show; undefined shows the empty state. */
+  sourceId?: string;
+  onOpen: (thread: ThreadRecord<C>) => void;
 }
 
-export function HistoryList({ conversationId, onOpen }: Props) {
-  const [threads, setThreads] = useState<SavedThread[] | null>(null);
+export function HistoryList<C extends SurfaceContext>({ history, sourceId, onOpen }: Props<C>) {
+  const [threads, setThreads] = useState<Array<ThreadRecord<C>> | null>(null);
 
   const refresh = async (): Promise<void> => {
-    setThreads(conversationId ? await listThreads(conversationId) : []);
+    setThreads(sourceId ? await history.list(sourceId) : []);
   };
 
   useEffect(() => {
     void refresh();
-    // eslint note: refresh is stable per render; conversationId is the real input
-  }, [conversationId]);
+    // eslint note: refresh is stable per render; sourceId is the real input
+  }, [sourceId]);
 
   if (threads === null) return <div class="st-pending">…</div>;
 
@@ -48,8 +47,8 @@ export function HistoryList({ conversationId, onOpen }: Props) {
               title={t('historyDelete')}
               aria-label={t('historyDelete')}
               onClick={() => {
-                if (!conversationId) return;
-                void deleteThread(conversationId, thread.id).then(refresh);
+                if (!sourceId) return;
+                void history.remove(sourceId, thread.id).then(refresh);
               }}
             >
               ×
@@ -61,8 +60,8 @@ export function HistoryList({ conversationId, onOpen }: Props) {
         <button
           type="button"
           onClick={() => {
-            if (!conversationId) return;
-            void clearConversation(conversationId).then(refresh);
+            if (!sourceId) return;
+            void history.clear(sourceId).then(refresh);
           }}
         >
           {t('historyClearConversation')}
@@ -71,7 +70,6 @@ export function HistoryList({ conversationId, onOpen }: Props) {
     </>
   );
 }
-
 function truncate(text: string, max: number): string {
   const singleLine = text.replace(/\s+/g, ' ').trim();
   return singleLine.length > max ? singleLine.slice(0, max) + '…' : singleLine;

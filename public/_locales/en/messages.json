@@ -470,5 +470,10 @@
   "optionsOpenReader": {
     "message": "Open PDF reader",
     "description": "Button on the settings page that opens the PDF reader in a new tab."
+  },
+
+  "errorPrepareRequest": {
+    "message": "Could not prepare the question. Try again.",
+    "description": "Error shown in the popover when the context for a side question could not be put together (for example a PDF page failed to render). Nothing was sent."
   }
 }

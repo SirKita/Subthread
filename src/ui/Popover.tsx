@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Source } from '../lib/api/claude-client';
 import type { Mode } from '../lib/api/prompts';
 import { BRAND } from '../lib/brand';
-import type { ExtractedContext } from '../lib/context/adapter';
 import type { SideExchange } from '../lib/context/budget';
-import { saveThread, type SavedThread } from '../lib/history/store';
+import type { ThreadRecord } from '../lib/history/surface-history';
 import { t } from '../lib/i18n';
 import { streamAsk } from '../lib/messaging/port';
 import type { ErrorMessage } from '../lib/messaging/protocol';
@@ -14,7 +13,7 @@ import { HistoryList } from './HistoryList';
 import { installInputGuard } from './input-guard';
 import { clampToViewport } from './position';
 import { domainOf, visibleSources } from './sources';
-import type { Surface } from './surface';
+import type { Surface, SurfaceContext } from './surface';
 import type { AnchorRect } from './types';
 
 const MARGIN = 12;
@@ -26,29 +25,29 @@ type Status = 'input' | 'waiting' | 'streaming' | 'done' | 'error';
 type View = 'thread' | 'history';
 type StreamError = ErrorMessage['error'];
 
-interface Props {
-  /** The page this popover runs on: request builder, history source, guard mode. */
-  surface: Surface;
+interface Props<C extends SurfaceContext> {
+  /** The page this popover runs on: request builder, history, guard mode. */
+  surface: Surface<C>;
   /** Present for selection-born popovers; absent when opened straight into history. */
   mode?: Mode;
-  ctx?: ExtractedContext;
+  ctx?: C;
   /** null → fallback position: right edge of the viewport, vertically centered. */
   rect: AnchorRect | null;
   initialView?: View;
   onClose: () => void;
 }
 
-export function Popover({
+export function Popover<C extends SurfaceContext>({
   surface,
   mode: initialMode,
   ctx: initialCtx,
   rect,
   initialView,
   onClose,
-}: Props) {
+}: Props<C>) {
   const [view, setView] = useState<View>(initialView ?? 'thread');
   const [mode, setMode] = useState<Mode>(initialMode ?? 'explain');
-  const [ctx, setCtx] = useState<ExtractedContext | undefined>(initialCtx);
+  const [ctx, setCtx] = useState<C | undefined>(initialCtx);
   const [anchor, setAnchor] = useState<AnchorRect | null>(rect);
   const [status, setStatus] = useState<Status>(() => {
     if ((initialView ?? 'thread') === 'history' || !initialCtx) return 'done';
@@ -62,7 +61,12 @@ export function Popover({
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   // True while the latest save of this thread failed (storage full even after eviction).
   const [saveFailed, setSaveFailed] = useState(false);
+  // One line from the surface about the latest request (see SurfaceRequest.notice).
+  const [requestNotice, setRequestNotice] = useState<string | null>(null);
   const abortRef = useRef<(() => void) | null>(null);
+  // Bumped on every start and on unmount: a request still being built when the popover has
+  // moved on (closed, or asked again) must not be sent.
+  const startTokenRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const threadIdRef = useRef<string>(crypto.randomUUID());
@@ -84,9 +88,38 @@ export function Popover({
     setError(null);
     setSearching(false);
     setThread([...completed, { question: askQuestion, answer: '' }]);
+    const token = ++startTokenRef.current;
+    const fail = (message: string): void => {
+      setThread((prev) => prev.slice(0, -1));
+      setError({ kind: 'unknown', message });
+      setStatus('error');
+    };
+    let config;
     try {
-      const config = await sendGetConfig();
-      const request = surface.buildRequest(ctx, mode, askQuestion, config, completed);
+      config = await sendGetConfig();
+    } catch {
+      if (token === startTokenRef.current) fail(t('errorBackgroundWorker'));
+      return;
+    }
+    let request;
+    let notice: string | undefined;
+    try {
+      // The waiting state stays up while a surface prepares its request (the reader renders
+      // pages); nothing has been sent yet.
+      ({ notice, ...request } = await surface.buildRequest(
+        ctx,
+        mode,
+        askQuestion,
+        config,
+        completed,
+      ));
+    } catch {
+      if (token === startTokenRef.current) fail(t('errorPrepareRequest'));
+      return;
+    }
+    if (token !== startTokenRef.current) return;
+    setRequestNotice(notice ?? null);
+    try {
       abortRef.current = streamAsk(request, {
         onDelta: (text) => {
           setSearching(false);
@@ -99,6 +132,7 @@ export function Popover({
           });
         },
         onSearching: () => setSearching(true),
+        onUsage: (usage) => surface.onAnswer?.(ctx, usage),
         onDone: (sources) => {
           abortRef.current = null;
           setSearching(false);
@@ -121,9 +155,7 @@ export function Popover({
         },
       });
     } catch {
-      setThread((prev) => prev.slice(0, -1));
-      setError({ kind: 'unknown', message: t('errorBackgroundWorker') });
-      setStatus('error');
+      fail(t('errorBackgroundWorker'));
     }
   };
 
@@ -133,20 +165,21 @@ export function Popover({
       void start();
     }
     return () => {
+      startTokenRef.current++; // a request still being built is dropped, not sent
       abortRef.current?.();
       abortRef.current = null;
     };
   }, []);
 
-  // Persist after each completed (or stopped-with-partial-text) exchange, but
-  // only for threads that streamed in this popover and have a conversation id.
+  // Persist after each completed (or stopped-with-partial-text) exchange, but only for
+  // threads that streamed in this popover, and only on a surface that keeps a history.
   useEffect(() => {
-    if (status !== 'done' || !streamedRef.current || !ctx?.conversationId) return;
+    const history = surface.history;
+    if (status !== 'done' || !streamedRef.current || !ctx || !history) return;
     const exchanges = thread.filter((exchange) => exchange.answer.trim() !== '');
     if (exchanges.length === 0) return;
-    const saved: SavedThread = {
+    const saved: ThreadRecord<C> = {
       id: threadIdRef.current,
-      conversationId: ctx.conversationId,
       createdAt: createdAtRef.current,
       updatedAt: Date.now(),
       mode,
@@ -155,10 +188,10 @@ export function Popover({
       exchanges,
     };
     // A failed save only raises the notice; the thread on screen is never touched.
-    void saveThread(saved).then((stored) => setSaveFailed(!stored));
+    void history.save(saved).then((stored) => setSaveFailed(!stored));
   }, [status]);
 
-  const openSavedThread = (saved: SavedThread): void => {
+  const openSavedThread = (saved: ThreadRecord<C>): void => {
     abortRef.current?.();
     abortRef.current = null;
     setCtx(saved.ctx);
@@ -171,6 +204,7 @@ export function Popover({
     setDragPos(null); // new position context: forget any drag
     setError(null);
     setSaveFailed(false);
+    setRequestNotice(null);
     setStatus('done');
     setView('thread');
   };
@@ -302,7 +336,8 @@ export function Popover({
   }, [copyState]);
 
   const lastAnswer = thread.length > 0 ? thread[thread.length - 1]!.answer : '';
-  const historySourceId = ctx?.conversationId ?? surface.historySourceId();
+  const history = surface.history;
+  const historySourceId = (ctx && history?.sourceIdOf(ctx)) ?? surface.historySourceId();
 
   // --- positioning: fixed, near the selection, clamped to the viewport;
   // no anchor → right edge, vertically centered; dragged → dragPos wins ---
@@ -366,7 +401,7 @@ export function Popover({
         <span class="st-highlight" title={headerText}>
           {view === 'history' ? t('popoverHistory') : headerText}
         </span>
-        {view === 'thread' && (
+        {view === 'thread' && history && (
           <button
             type="button"
             class="st-icon"
@@ -409,9 +444,9 @@ export function Popover({
         </button>
       </header>
 
-      {view === 'history' ? (
+      {view === 'history' && history ? (
         <div class="st-body">
-          <HistoryList conversationId={historySourceId} onOpen={openSavedThread} />
+          <HistoryList history={history} sourceId={historySourceId} onOpen={openSavedThread} />
         </div>
       ) : (
         <>
@@ -425,6 +460,12 @@ export function Popover({
                 )}
               </div>
             ))}
+
+            {requestNotice && status !== 'error' && (
+              <div class="st-notice st-request-notice" role="status">
+                {requestNotice}
+              </div>
+            )}
 
             {saveFailed && (
               <div class="st-notice" role="status">

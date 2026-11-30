@@ -1,4 +1,4 @@
-import type { Source } from '../api/claude-client';
+import type { Source, Usage } from '../api/claude-client';
 import { t } from '../i18n';
 import { PORT_NAME } from './protocol';
 import type { AskMessage, AskRequest, BackgroundToContent, ErrorMessage } from './protocol';
@@ -7,6 +7,8 @@ export interface StreamCallbacks {
   onDelta(text: string): void;
   /** A web search started (may fire more than once); text deltas resume afterwards. */
   onSearching?(): void;
+  /** The API's token counters for the finished answer; fires right before onDone. */
+  onUsage?(usage: Usage | undefined): void;
   onDone(sources: Source[]): void;
   onError(error: ErrorMessage['error']): void;
 }
@@ -31,6 +33,7 @@ export function streamAsk(request: AskRequest, callbacks: StreamCallbacks): () =
     } else if (msg.type === 'done') {
       settled = true;
       port.disconnect();
+      callbacks.onUsage?.(msg.usage);
       callbacks.onDone(msg.sources ?? []);
     } else {
       settled = true;

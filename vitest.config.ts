@@ -7,5 +7,8 @@ export default defineConfig({
     environment: 'node',
     setupFiles: ['./tests/setup.ts'],
     include: ['src/**/*.test.ts'],
+    // Vitest replaces CSS imports with nothing by default. The shared stylesheet is read as
+    // text (`?inline`) by the mount helper and by the theming test, so it is the exception.
+    css: { include: [/ui.styles.css/] },
   },
 });

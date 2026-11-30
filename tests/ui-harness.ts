@@ -4,6 +4,7 @@ import { render, type ComponentChild } from 'preact';
 import { act } from 'preact/test-utils';
 import { vi } from 'vitest';
 import type { ExtractedContext } from '../src/lib/context/adapter';
+import { chatHistory } from '../src/lib/history/chat-history';
 import type {
   AskMessage,
   BackgroundToContent,
@@ -48,6 +49,8 @@ export function fakeSurface(overrides: Partial<Surface> = {}) {
       maxTokens: 256,
     })),
     historySourceId: vi.fn((): string | undefined => 'conv-test'),
+    // claude.ai's own history over the in-memory chrome.storage fake.
+    history: chatHistory,
     inputGuard: false,
     ...overrides,
   } satisfies Surface;

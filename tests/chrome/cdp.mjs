@@ -131,6 +131,70 @@ export async function launch({
     return null;
   }
 
+  /**
+   * Answer every request the extension makes to the Anthropic API ourselves, so the checks need
+   * no key and no network. `respond(request)` returns `{ status?, events }`: `events` are the
+   * server-sent events of a Messages API stream. Each intercepted request is recorded with its
+   * parsed JSON body. Call with the service worker page from attachServiceWorker().
+   */
+  async function interceptApi(worker, respond) {
+    const calls = [];
+    await send(
+      'Fetch.enable',
+      { patterns: [{ urlPattern: 'https://api.anthropic.com/*' }] },
+      worker.sessionId,
+    );
+    listeners.add((msg) => {
+      if (msg.method !== 'Fetch.requestPaused' || msg.sessionId !== worker.sessionId) return;
+      const { requestId, request } = msg.params;
+      void (async () => {
+        let text = request.postData;
+        if (text === undefined && request.hasPostData) {
+          // Large bodies (page images) are not inlined in the event.
+          const got = await send(
+            'Network.getRequestPostData',
+            { requestId: msg.params.networkId },
+            worker.sessionId,
+          ).catch(() => null);
+          text = got?.postData;
+        }
+        let body;
+        try {
+          body = text ? JSON.parse(text) : null;
+        } catch {
+          body = null;
+        }
+        const call = {
+          url: request.url,
+          method: request.method,
+          headers: request.headers,
+          body,
+          bodyBytes: text?.length ?? 0,
+        };
+        calls.push(call);
+        const { status = 200, events = [], json } = (await respond(call, calls.length)) ?? {};
+        const payload = json
+          ? JSON.stringify(json)
+          : events
+              .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+              .join('');
+        await send(
+          'Fetch.fulfillRequest',
+          {
+            requestId,
+            responseCode: status,
+            responseHeaders: [
+              { name: 'content-type', value: json ? 'application/json' : 'text/event-stream' },
+            ],
+            body: Buffer.from(payload, 'utf8').toString('base64'),
+          },
+          worker.sessionId,
+        ).catch(() => {});
+      })();
+    });
+    return calls;
+  }
+
   function page(sessionId, targetId) {
     const s = (method, params) => send(method, params, sessionId);
     const api = {
@@ -242,6 +306,24 @@ export async function launch({
         writeFileSync(file, Buffer.from(data, 'base64'));
         return file;
       },
+      /**
+       * Run `fn` while the element `elementExpression` evaluates to is forced into a pseudo
+       * state such as "hover", so its computed style can be read without moving the mouse.
+       */
+      async withPseudo(elementExpression, pseudo, fn) {
+        await s('DOM.enable', {});
+        await s('CSS.enable', {});
+        await s('DOM.getDocument', { depth: 0 });
+        const { result } = await s('Runtime.evaluate', { expression: elementExpression });
+        if (!result?.objectId) throw new Error('no element for ' + elementExpression);
+        const { nodeId } = await s('DOM.requestNode', { objectId: result.objectId });
+        await s('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [pseudo] });
+        try {
+          return await fn();
+        } finally {
+          await s('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }).catch(() => {});
+        }
+      },
       /** Make this the visible tab: a background tab gets no animation frames, so pdf.js does not paint. */
       async front() {
         await s('Page.bringToFront', {});
@@ -326,6 +408,7 @@ export async function launch({
     openPage,
     openFakeSite,
     attachServiceWorker,
+    interceptApi,
     requests,
     logs,
     close,
