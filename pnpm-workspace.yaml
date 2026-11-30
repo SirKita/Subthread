@@ -1,0 +1,7 @@
+# pnpm settings for this project. pnpm 11 and later read them here; the "pnpm" field in
+# package.json is ignored.
+
+# Dependencies allowed to run their install scripts. Anything not listed is blocked.
+allowBuilds:
+  esbuild: true
+  sharp: true
