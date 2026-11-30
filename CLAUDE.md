@@ -18,7 +18,9 @@ remember, recents, dark mode, two-page. No popover, selection toolbar or API cal
   `https://api.anthropic.com/*` (`wxt.config.ts`). No new permissions.
 - The API key never reaches the content script. It lives in `chrome.storage.local`, is read only
   by the background worker, and `get-config` returns non-secret settings only (`handlers.ts`).
-- `api.anthropic.com` is the only network destination. No other fetch, anywhere.
+- The only remote origin the extension ever contacts is `api.anthropic.com`. pdf.js loads its own
+  bundled files from the extension origin, and PDFs are loaded from bytes only: never pass a URL
+  to `getDocument`.
 - No telemetry, analytics, or logging of user text. Dev dumps and logs carry lengths, never content.
 - No new dependencies without flagging it first. Runtime dependencies today: `preact` and
   `pdfjs-dist`, pinned to exactly 6.5.438 (no caret).
@@ -185,7 +187,7 @@ remember, recents, dark mode, two-page. No popover, selection toolbar or API cal
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
   exported signatures; test results; deviations from the brief and why; unsure/guessed (be
   specific); dependencies wanted but not added; plus anything the brief asked to see verbatim.
-- `CLAUDE.md` stays under 200 lines. Never shorten a rationale to fit the cap; ask instead.
+- `CLAUDE.md` stays under 300 lines. Never shorten a rationale to fit the cap; ask instead.
 - Dev loop: `pnpm dev` (temp profile, hot reload), or `pnpm build` and load `.output/chrome-mv3` unpacked.
 
 ## Known deferred items
