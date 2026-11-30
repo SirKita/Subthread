@@ -1,0 +1,68 @@
+# Real-Chrome checks
+
+These scripts load the unpacked build in a real, headless Chrome with a throwaway profile and
+drive it like a user: file drops, clicks, keys, wheel, reloads. They cover what unit tests on
+happy-dom cannot: pdf.js rendering, file handles, the extension's own network traffic, the
+toolbar icon.
+
+```sh
+pnpm check:chrome          # builds, then runs every suite
+node tests/chrome/run.mjs reader   # one suite against the existing build
+```
+
+They are not part of `pnpm check`: they need Chrome, take a few minutes and open real windows
+off screen. Run them before tagging a phase that touches the reader.
+
+## What you need
+
+- Google Chrome. The scripts look in the usual install locations; set `CHROME_PATH` to use
+  another one. Checked with Chrome 157.
+- Nothing else. No API key is used and no network access is needed: the checks open only pages
+  of the extension itself, plus a stand-in for claude.ai that the script answers locally.
+
+## Files
+
+| File          | What it is                                                                 |
+| ------------- | -------------------------------------------------------------------------- |
+| `run.mjs`     | Entry point. Runs the suites, prints one line per check, writes the report |
+| `harness.mjs` | Paths, Chrome lookup, the `check` / `skip` / `expect` runner               |
+| `cdp.mjs`     | Chrome DevTools Protocol driver over a pipe: launch, pages, input, network |
+| `reader.mjs`  | The PDF reader as a plain reader                                           |
+
+Output goes to `.output/chrome-check/` (git-ignored): `report.json` with the facts each check
+recorded, `shots/` with screenshots, the browser profiles and a generated 600-page PDF.
+
+## Optional samples
+
+Three checks need PDFs that are not ours to commit. Put them in `tests/chrome/samples/`
+(git-ignored) and the checks run; without them they are reported as skipped.
+
+| File                    | Used for                    | Source                                                                             |
+| ----------------------- | --------------------------- | ---------------------------------------------------------------------------------- |
+| `perf_codecs_jpx.pdf`   | JPEG 2000 through wasm      | `test/pdfs/perf_codecs_jpx.pdf` in the mozilla/pdf.js repository                   |
+| `perf_codecs_jbig2.pdf` | JBIG2 through wasm          | `test/pdfs/perf_codecs_jbig2.pdf` in the mozilla/pdf.js repository                 |
+| `spec-756.pdf`          | A real 756-page, 22 MB file | `PDF32000_2008.pdf` from Adobe's PDF standards page, saved under this shorter name |
+
+## Things that cost a debugging round
+
+- **Sample files must not live under AppData.** Chrome refuses to read through a stored file
+  handle in the folders it protects, and on Windows the system temp folder is one of them. That
+  is why the work directory is inside the project.
+- **Bring a tab to the front before judging what it painted.** A background tab gets no
+  animation frames, so pdf.js draws nothing there. `page.front()` and `page.reload()` do this.
+- **`data-loaded="true"` on a pdf.js page means drawing has started.** Finished is: that
+  attribute, no `loadingIcon` class, and a canvas inside `.canvasWrapper`.
+- **After a plain reload a stored file handle reports `prompt`.** To test "access still
+  granted", keep the same file open in a second reader tab.
+- **A permission prompt cannot be answered in headless Chrome.** It stays pending. The click
+  that would trigger one is covered by unit tests with fake handles (`files.test.ts`).
+- **pdf.js answers `copy` on the text layer and stops the event there.** Listen on the
+  `.textLayer` element itself to see what was put on the clipboard.
+- **Files are opened with a simulated drop** (`Input.dispatchDragEvent`), which yields real file
+  handles. The file picker cannot be driven.
+- **The toolbar icon is clicked with `chrome.action.onClicked.dispatch(tab)`** in the service
+  worker.
+- **claude.ai is never contacted.** `openFakeSite` answers every request for that origin with
+  local HTML, so the content script runs on its real origin without the network.
+- If a run seems to hang for hours, check the timestamps: a laptop that went to sleep looks
+  exactly like that.

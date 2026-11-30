@@ -52,6 +52,22 @@ describe('PDF fixtures under pdf.js', () => {
     expect(links[0]!.dest).toBeTruthy();
   });
 
+  it('cjk.pdf: one page of Japanese, readable only through a bundled character map', async () => {
+    const cMapUrl = fileURLToPath(
+      new URL('../../../node_modules/pdfjs-dist/cmaps/', import.meta.url),
+    ).replace(/\\/g, '/');
+    const task = getDocument({ data: fixture('cjk.pdf'), cMapUrl, verbosity: 0 });
+    try {
+      const doc = await task.promise;
+      const content = await (await doc.getPage(1)).getTextContent();
+      const text = content.items.map((item) => ('str' in item ? item.str : '')).join('');
+      expect(doc.numPages).toBe(1);
+      expect(text).toBe('日本語のテスト');
+    } finally {
+      await task.destroy();
+    }
+  });
+
   it('mixed-sizes.pdf: eight pages', async () => {
     expect((await parse('mixed-sizes.pdf')).pages).toBe(8);
   });

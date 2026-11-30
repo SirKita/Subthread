@@ -1,0 +1,87 @@
+// Shared pieces of the real-Chrome checks: where things live, how to find Chrome, and a tiny
+// check runner that records pass, fail or skip with a few facts per check.
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const projectDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+/** The unpacked build under test (`pnpm build`). */
+export const extDir = resolve(projectDir, '.output/chrome-mv3');
+/** PDFs written by scripts/fixtures.mjs, committed. */
+export const fixtures = resolve(projectDir, 'tests/fixtures');
+/** Optional third-party sample PDFs, not committed (see README.md). */
+export const optionalSamples = resolve(projectDir, 'tests/chrome/samples');
+/**
+ * Profiles, screenshots, generated samples and the report. Inside the project on purpose:
+ * Chrome refuses to read through a stored file handle under AppData, which is where the system
+ * temp folder lives on Windows.
+ */
+export const workDir = resolve(projectDir, '.output/chrome-check');
+export const shots = resolve(workDir, 'shots');
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
+
+/** A clean directory under the work dir. */
+export function freshDir(name) {
+  const dir = resolve(workDir, name);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Path of the Chrome to drive: CHROME_PATH, or the usual install location. */
+export function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+  ].filter(Boolean);
+  const found = candidates.find((path) => existsSync(path));
+  if (!found) throw new Error('Chrome not found. Set CHROME_PATH to the chrome executable.');
+  return found;
+}
+
+export function expect(condition, message) {
+  if (!condition) throw new Error('expected: ' + message);
+}
+
+/**
+ * A named group of checks. `check` runs one and never throws: a failure is recorded and the
+ * next check still runs. Progress goes to stderr so stdout stays clean for the summary.
+ */
+export function createSuite(name) {
+  const results = [];
+  const progress = (...parts) => console.error(new Date().toISOString().slice(14, 23), ...parts);
+  return {
+    name,
+    results,
+    /** Free-form facts about the run (browser version, network summary, timings). */
+    facts: {},
+    progress,
+    async check(title, fn) {
+      const started = Date.now();
+      progress('…', title);
+      try {
+        const detail = (await fn()) ?? {};
+        results.push({ title, status: 'pass', ms: Date.now() - started, detail });
+        progress('PASS', `${Date.now() - started}ms`);
+      } catch (error) {
+        const message = String(error?.message ?? error).slice(0, 900);
+        results.push({ title, status: 'fail', ms: Date.now() - started, error: message });
+        progress('FAIL', `${Date.now() - started}ms`, message.slice(0, 300));
+      }
+    },
+    skip(title, reason) {
+      results.push({ title, status: 'skip', ms: 0, reason });
+      progress('SKIP', title, '|', reason);
+    },
+    get failed() {
+      return results.filter((r) => r.status === 'fail');
+    },
+  };
+}
