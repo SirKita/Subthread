@@ -68,7 +68,7 @@ export async function launch({
   const extensionId = loaded.id;
 
   // ---- network + console log across every target we attach to ----
-  const requests = []; // { url, target, type }
+  const requests = []; // { url, target, type, id }
   const logs = [];
   const sessions = new Map(); // sessionId -> { type, url }
   const text = (args) =>
@@ -92,7 +92,7 @@ export async function launch({
       ).catch(() => {});
       send('Runtime.runIfWaitingForDebugger', {}, p.sessionId).catch(() => {});
     } else if (msg.method === 'Network.requestWillBeSent') {
-      requests.push({ url: p.request.url, target: who, type: p.type });
+      requests.push({ url: p.request.url, target: who, type: p.type, id: p.requestId });
     } else if (msg.method === 'Network.webSocketCreated') {
       requests.push({ url: p.url, target: who, type: 'WebSocket' });
     } else if (msg.method === 'Runtime.consoleAPICalled') {

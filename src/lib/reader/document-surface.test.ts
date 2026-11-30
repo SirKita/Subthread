@@ -1,0 +1,211 @@
+// @vitest-environment happy-dom
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { describe, expect, it, vi } from 'vitest';
+import { CONFIG } from '../../../tests/ui-harness';
+import type { Block } from '../api/claude-client';
+import { GROUNDING_SEARCH } from '../api/prompts';
+import type { assembleContext, ContextInput, DocumentContextParts } from './document-context';
+import { createDocumentSurface, type DocumentSurfaceHost } from './document-surface';
+import type { DocumentContext } from './selection';
+
+const DOC_ID = 'a'.repeat(64);
+const ctxOf = (highlight = 'attention', page = 14): DocumentContext => ({
+  highlight,
+  page,
+  rects: [[50, 100, 250, 114]],
+  docId: DOC_ID,
+});
+
+/** What assembling would return for `input`: the current page as image and text. */
+const partsOf = (input: ContextInput, fellBack = false): DocumentContextParts => ({
+  name: input.name,
+  pageCount: input.pageCount,
+  currentPage: input.currentPage,
+  highlight: input.highlight,
+  pages: [
+    {
+      page: input.currentPage,
+      text: `Text of page ${input.currentPage}.`,
+      image: {
+        page: input.currentPage,
+        mediaType: 'image/webp',
+        data: 'IMAGE',
+        width: 1108,
+        height: 1568,
+        tokens: 2240,
+      },
+      scanned: false,
+      omitted: false,
+    },
+  ],
+  first: input.currentPage,
+  last: input.currentPage,
+  fellBack,
+  imageCount: 1,
+  estimatedTokens: 2300,
+});
+
+function setup(options: { fellBack?: boolean; docId?: string | null } = {}) {
+  const open = { docId: options.docId === undefined ? DOC_ID : options.docId };
+  const assemble = vi.fn<typeof assembleContext>(async (input) => partsOf(input, options.fellBack));
+  const debug = vi.fn<(label: string, counters: Record<string, number>) => void>();
+  const stop = vi.fn();
+  const host: DocumentSurfaceHost = {
+    container: document.createElement('div'),
+    current: () =>
+      open.docId
+        ? { docId: open.docId, name: 'paper.pdf', doc: { numPages: 68 } as PDFDocumentProxy }
+        : null,
+    toPdfRects: () => [],
+    onViewChange: vi.fn(() => stop),
+  };
+  return {
+    surface: createDocumentSurface(host, { assemble, debug }),
+    assemble,
+    debug,
+    host,
+    stop,
+    open,
+  };
+}
+
+describe('createDocumentSurface', () => {
+  it('assembles the pages of the open document with the stop from the setting', async () => {
+    const { surface, assemble } = setup();
+    await surface.buildRequest(ctxOf(), 'explain', undefined, CONFIG, []);
+    expect(assemble.mock.calls[0]![0]).toEqual({
+      name: 'paper.pdf',
+      pageCount: 68,
+      currentPage: 14,
+      highlight: 'attention',
+      stop: 5,
+    });
+    await surface.buildRequest(ctxOf(), 'explain', undefined, { ...CONFIG, readerContext: 5 }, []);
+    expect(assemble.mock.calls[1]![0].stop).toBe('all');
+  });
+
+  it('builds the document request, with the search sentences only while search is on', async () => {
+    const { surface } = setup();
+    const off = await surface.buildRequest(ctxOf(), 'ask', 'Why?', CONFIG, []);
+    const on = await surface.buildRequest(
+      ctxOf(),
+      'ask',
+      'Why?',
+      { ...CONFIG, webSearch: true },
+      [],
+    );
+    const blocks = off.messages[0]!.content as Block[];
+    expect(blocks.map((block) => block.type)).toEqual(['text', 'image', 'text']);
+    expect((blocks[2] as { text: string }).text).toMatch(
+      /<highlight page="14">attention<\/highlight>\n\nWhy\?$/,
+    );
+    expect(off.system).toContain('built into a PDF reader');
+    expect(off.system).not.toContain(GROUNDING_SEARCH);
+    expect(on.system).toContain(GROUNDING_SEARCH);
+    expect('notice' in off).toBe(false);
+  });
+
+  it('assembles once per selection: a follow-up resends the identical first message', async () => {
+    const { surface, assemble } = setup();
+    const ctx = ctxOf();
+    const first = await surface.buildRequest(ctx, 'explain', undefined, CONFIG, []);
+    const followUp = await surface.buildRequest(ctx, 'explain', 'And then?', CONFIG, [
+      { answer: 'An answer.' },
+    ]);
+    expect(assemble).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(followUp.messages[0])).toBe(JSON.stringify(first.messages[0]));
+    expect(followUp.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user']);
+    // Another selection is another context.
+    await surface.buildRequest(ctxOf('other words', 15), 'explain', undefined, CONFIG, []);
+    expect(assemble).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects, without reading anything, when the document of the selection is not open', async () => {
+    const closed = setup({ docId: null });
+    await expect(
+      closed.surface.buildRequest(ctxOf(), 'explain', undefined, CONFIG, []),
+    ).rejects.toThrow();
+    const other = setup({ docId: 'b'.repeat(64) });
+    await expect(
+      other.surface.buildRequest(ctxOf(), 'explain', undefined, CONFIG, []),
+    ).rejects.toThrow();
+    expect(closed.assemble).not.toHaveBeenCalled();
+    expect(other.assemble).not.toHaveBeenCalled();
+  });
+
+  it('does not remember a failed attempt: asking again tries again', async () => {
+    const { surface, assemble } = setup();
+    assemble.mockRejectedValueOnce(new Error('render failed'));
+    const ctx = ctxOf();
+    await expect(surface.buildRequest(ctx, 'explain', undefined, CONFIG, [])).rejects.toThrow(
+      'render failed',
+    );
+    const second = await surface.buildRequest(ctx, 'explain', undefined, CONFIG, []);
+    expect(assemble).toHaveBeenCalledTimes(2);
+    expect(second.messages).toHaveLength(1);
+  });
+
+  it('tells the popover when the whole document did not fit', async () => {
+    const { surface } = setup({ fellBack: true });
+    const request = await surface.buildRequest(
+      ctxOf(),
+      'explain',
+      undefined,
+      { ...CONFIG, readerContext: 5 },
+      [],
+    );
+    // One page in this fake; the real fallback window is 20.
+    expect(request.notice).toBe('Document too large for whole-document context. Used 1 pages.');
+  });
+
+  it('logs the usage counters of an answer, and nothing else', async () => {
+    const { surface, debug } = setup();
+    const ctx = ctxOf('a private sentence');
+    await surface.buildRequest(ctx, 'explain', undefined, CONFIG, []);
+    surface.onAnswer!(ctx, {
+      input_tokens: 2400,
+      output_tokens: 60,
+      cache_creation_input_tokens: 2300,
+      cache_read_input_tokens: 0,
+    });
+    surface.onAnswer!(ctx, undefined);
+    expect(debug.mock.calls).toEqual([
+      [
+        '[subthread] reader answer',
+        { input: 2400, output: 60, cacheRead: 0, cacheWrite: 2300, images: 1, pages: 1 },
+      ],
+      [
+        '[subthread] reader answer',
+        { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, images: 1, pages: 1 },
+      ],
+    ]);
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('private');
+  });
+
+  it('has no history and no input guard, and passes view changes on', () => {
+    const { surface, host, stop } = setup();
+    expect(surface.historySourceId()).toBeUndefined();
+    expect(surface.history).toBeUndefined();
+    expect(surface.inputGuard).toBe(false);
+    const listener = vi.fn();
+    expect(surface.onViewChange!(listener)).toBe(stop);
+    expect(host.onViewChange).toHaveBeenCalledExactlyOnceWith(listener);
+  });
+
+  it('extracts nothing from a selection outside the pages, or with no document open', () => {
+    const outside = document.body.appendChild(document.createElement('p'));
+    outside.textContent = 'not page text';
+    const selection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => 'not page text',
+      getRangeAt: () => ({
+        startContainer: outside.firstChild,
+        endContainer: outside.firstChild,
+        getClientRects: () => [],
+      }),
+    } as unknown as Selection;
+    expect(setup().surface.adapter.extract(selection)).toBeNull();
+    expect(setup({ docId: null }).surface.adapter.extract(selection)).toBeNull();
+  });
+});

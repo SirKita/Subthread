@@ -29,6 +29,17 @@ import {
   sleep,
   workDir,
 } from './harness.mjs';
+import {
+  anyRendered,
+  clickText,
+  clickTitle,
+  dragSelect,
+  goToPage,
+  mounted,
+  named,
+  openByDrop,
+  rendered,
+} from './reader-page.mjs';
 
 const CTRL = 2;
 
@@ -104,42 +115,8 @@ export async function run() {
     dpr: devicePixelRatio,
   };
 })()`;
-  /** True once pdf.js has finished painting page n (data-loaded alone only means "started"). */
-  const rendered = (n) =>
-    `(() => { const p = document.querySelector('.pdfViewer .page[data-page-number="${n}"]'); return !!p && p.dataset.loaded === 'true' && !p.classList.contains('loadingIcon') && !!p.querySelector('.canvasWrapper canvas'); })()`;
-  const anyRendered = `[...document.querySelectorAll('.pdfViewer .page[data-loaded="true"]')].some((p) => !p.classList.contains('loadingIcon') && p.querySelector('.canvasWrapper canvas'))`;
   const state = (page) => page.evaluate(STATE);
 
-  async function mounted(page) {
-    await page.waitFor(
-      `!!document.querySelector('.rd-toolbar') && !!document.querySelector('.rd-viewer') && (!!document.querySelector('.rd-empty') || !!document.querySelector('.rd-name')?.textContent)`,
-      { label: 'reader mounted' },
-    );
-  }
-  const named = (name) =>
-    `document.querySelector('.rd-name')?.textContent === ${JSON.stringify(name)}`;
-  /** Drop a file and wait until its first page is painted. Returns ms from drop to paint. */
-  async function openByDrop(page, file, { timeout = 60000 } = {}) {
-    const t0 = Date.now();
-    await page.dropFiles([file]);
-    await page.waitFor(`${named(basename(file))} && ${rendered(1)}`, {
-      timeout,
-      interval: 20,
-      label: 'open ' + basename(file),
-    });
-    return Date.now() - t0;
-  }
-  async function clickText(page, selector, text) {
-    const r = await page.evaluate(`(() => {
-    const e = [...document.querySelectorAll(${JSON.stringify(selector)})].find((n) => n.textContent.trim() === ${JSON.stringify(text)} || n.title === ${JSON.stringify(text)});
-    if (!e) return null;
-    const b = e.getBoundingClientRect();
-    return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
-  })()`);
-    if (!r) throw new Error(`no ${selector} with text/title "${text}"`);
-    await page.clickAt(r.x, r.y);
-  }
-  const clickTitle = (page, title) => clickText(page, '.rd-toolbar button', title);
   async function menuChoose(page, menuTitle, item) {
     if (await page.evaluate(`!!document.querySelector('.rd-menu-list')`))
       throw new Error('a menu is already open');
@@ -153,11 +130,6 @@ export async function run() {
       label: 'menu closed',
       timeout: 5000,
     });
-  }
-  async function goToPage(page, n) {
-    await page.click('.rd-page-input');
-    await page.type(String(n));
-    await page.key('Enter', { code: 'Enter', keyCode: 13 });
   }
   /** Mean luminance and share of "ink" (pixels far from the corner colour) in a screenshot region. */
   async function region(file, { left, top, width, height }) {
@@ -205,33 +177,6 @@ export async function run() {
       width: Math.min(r.x + r.w, vw - 20) - left - 8,
       height: Math.min(r.y + r.h, vh) - top - 8,
     });
-  }
-  async function dragSelect(page, spanIndex) {
-    const line = await page.evaluate(`(() => {
-    const spans = [...document.querySelectorAll('.pdfViewer .page[data-page-number="1"] .textLayer span')].filter((s) => s.textContent.trim().length > 30);
-    const b = spans[${spanIndex}].getBoundingClientRect();
-    return { x1: b.left + 2, x2: b.right - 2, y: b.top + b.height / 2, text: spans[${spanIndex}].textContent };
-  })()`);
-    await page.send('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x: line.x1,
-      y: line.y,
-      button: 'none',
-      buttons: 0,
-    });
-    await page.mouse('mousePressed', line.x1, line.y);
-    for (let i = 1; i <= 8; i++) {
-      await page.send('Input.dispatchMouseEvent', {
-        type: 'mouseMoved',
-        x: line.x1 + ((line.x2 - line.x1) * i) / 8,
-        y: line.y,
-        button: 'left',
-        buttons: 1,
-      });
-    }
-    await page.mouse('mouseReleased', line.x2, line.y);
-    await sleep(300);
-    return line;
   }
   const RECORDS = `new Promise((resolve) => { const open = indexedDB.open('subthread-reader'); open.onsuccess = () => { const get = open.result.transaction('documents').objectStore('documents').getAll(); get.onsuccess = async () => { const out = []; for (const r of get.result) out.push({ name: r.name, size: r.size, pageCount: r.pageCount, view: r.view, handle: r.handle ? r.handle.kind + ':' + r.handle.name : null, permission: r.handle ? await r.handle.queryPermission({ mode: 'read' }) : null, keys: Object.keys(r).sort() }); resolve(out); }; }; })`;
   /** Like waitFor, but a timeout reports what the page shows and what Chrome grants. */

@@ -496,5 +496,10 @@
   "optionsReaderContextHelp": {
     "message": "How many pages around your highlight are sent with each question in the PDF reader. Whole document is used when the document is small enough.",
     "description": "Help text under the PDF context slider."
+  },
+
+  "readerContextFallback": {
+    "message": "Document too large for whole-document context. Used $1 pages.",
+    "description": "One muted line under an answer in the PDF reader, shown when the PDF context setting is Whole document but the document is too large to send. $1 is the number of pages that were sent instead, normally 20."
   }
 }

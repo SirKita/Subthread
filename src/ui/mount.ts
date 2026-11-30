@@ -15,6 +15,11 @@ export interface MountedUi {
   host: HTMLElement;
   /** Force light or dark (the reader's own theme), or pass null to follow the OS. */
   setTheme(theme: ForcedTheme): void;
+  /**
+   * Close the toolbar and any popover, aborting an answer in flight. For when what they refer
+   * to is gone (the reader opened another document).
+   */
+  reset(): void;
   unmount(): void;
 }
 
@@ -36,11 +41,18 @@ export function mountUi<C extends SurfaceContext>(
   setTheme(options.theme ?? null);
 
   (options.parent ?? document.body).appendChild(host);
-  render(h(App<C>, { surface }), container);
+  // A new key makes Preact discard the old App and its state, and mount a fresh one.
+  let generation = 0;
+  const draw = (): void => render(h(App<C>, { surface, key: generation }), container);
+  draw();
 
   return {
     host,
     setTheme,
+    reset() {
+      generation++;
+      draw();
+    },
     unmount() {
       render(null, container);
       host.remove();

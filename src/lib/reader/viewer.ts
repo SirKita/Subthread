@@ -77,6 +77,7 @@ export class ReaderViewer {
   readonly #linkService: PDFLinkService;
   readonly #callbacks: ViewerCallbacks;
   readonly #abort = new AbortController();
+  readonly #viewListeners = new Set<() => void>();
 
   #doc: PDFDocumentProxy | null = null;
   /** Bumped per document so late callbacks of a replaced document are ignored. */
@@ -116,14 +117,21 @@ export class ReaderViewer {
 
     this.#eventBus.on('pagesinit', () => this.#applyPendingView());
     this.#eventBus.on('pagechanging', () => this.#emitStatus());
-    this.#eventBus.on('scalechanging', () => this.#emitStatus());
-    this.#eventBus.on('spreadmodechanged', () => this.#emitStatus());
+    this.#eventBus.on('scalechanging', () => {
+      this.#emitStatus();
+      this.#viewChanged();
+    });
+    this.#eventBus.on('spreadmodechanged', () => {
+      this.#emitStatus();
+      this.#viewChanged();
+    });
     this.#eventBus.on('updateviewarea', () => this.#emitView());
     this.#eventBus.on('pagerendered', () => this.#settle());
 
     // Anything the user does to move around ends "restore" mode (see #settle).
     const acted = (): void => this.#acted();
     const { signal } = this.#abort;
+    container.addEventListener('scroll', () => this.#viewChanged(), { passive: true, signal });
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) {
       container.addEventListener(type, acted, { passive: true, signal });
     }
@@ -131,6 +139,19 @@ export class ReaderViewer {
 
   get hasDocument(): boolean {
     return this.#doc !== null;
+  }
+
+  /**
+   * Subscribe to the pages moving under whatever is drawn over them (the selection toolbar): a
+   * scroll, a zoom, another layout, another document. Returns an unsubscribe function.
+   */
+  onViewChange(listener: () => void): () => void {
+    this.#viewListeners.add(listener);
+    return () => this.#viewListeners.delete(listener);
+  }
+
+  #viewChanged(): void {
+    for (const listener of this.#viewListeners) listener();
   }
 
   /** Show `doc`, restoring `view` (the stored view of this document, or the default). */
@@ -143,6 +164,7 @@ export class ReaderViewer {
     this.#zoomCarry = 1;
     this.#viewer.setDocument(doc);
     this.#linkService.setDocument(doc, null);
+    this.#viewChanged();
   }
 
   /** Remove the current document from the page. The caller destroys the document itself. */

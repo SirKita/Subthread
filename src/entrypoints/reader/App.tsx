@@ -30,10 +30,13 @@ import {
 } from '../../lib/reader/files';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
 import { nextTheme, resolveTheme } from '../../lib/reader/theme';
+import { createDocumentSurface } from '../../lib/reader/document-surface';
 import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
 import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
 import { DEFAULT_ZOOM, shortcutFor, wheelZoomFactor } from '../../lib/reader/zoom';
 import type { ReaderTheme } from '../../lib/storage/settings';
+import { isOwnUiEvent } from '../../ui/dom';
+import { mountUi, type MountedUi } from '../../ui/mount';
 import { EmptyState } from './EmptyState';
 import { Close } from './icons';
 import { applyTheme, systemDarkQuery } from './theme-dom';
@@ -93,6 +96,9 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   const loadedRef = useRef<LoadedPdf | null>(null);
   const saverRef = useRef<ViewSaver | null>(null);
   const docIdRef = useRef<string | null>(null);
+  const docNameRef = useRef<string | null>(null);
+  /** The shared Explain / Ask toolbar and popover, mounted over the reader. */
+  const uiRef = useRef<MountedUi | null>(null);
   /**
    * The open document's file handle. Chrome keeps read access to a file only while some page
    * still holds a handle to it, so holding it here keeps access alive for as long as the
@@ -111,7 +117,10 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   }, []);
 
   useEffect(() => {
-    applyTheme(theme, resolveTheme(theme, systemDark));
+    const resolved = resolveTheme(theme, systemDark);
+    applyTheme(theme, resolved);
+    // The popover follows the reader's theme, not the OS.
+    uiRef.current?.setTheme(resolved);
   }, [theme, systemDark]);
 
   // ---- settings the reader may see (never the key), refreshed when the tab comes back ----
@@ -146,6 +155,23 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     });
     viewerRef.current = viewer;
 
+    // Side questions: a text selection on a page gets the shared toolbar and popover.
+    const ui = mountUi(
+      createDocumentSurface({
+        container: containerRef.current!,
+        current: () => {
+          const doc = loadedRef.current?.doc;
+          const docId = docIdRef.current;
+          const name = docNameRef.current;
+          return doc && docId && name !== null ? { docId, name, doc } : null;
+        },
+        toPdfRects: (page, rects) => viewer.toPdfRects(page, rects),
+        onViewChange: (listener) => viewer.onViewChange(listener),
+      }),
+      { theme: resolveTheme(theme, systemDark) },
+    );
+    uiRef.current = ui;
+
     const flush = (): void => {
       if (document.visibilityState === 'hidden') saver.flush();
     };
@@ -158,6 +184,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       document.removeEventListener('visibilitychange', flush);
       window.removeEventListener('pagehide', saver.flush);
       saver.flush();
+      ui.unmount();
       viewer.destroy();
       void loadedRef.current?.destroy();
     };
@@ -219,12 +246,15 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       }
       const stored = await getDocument(docId).catch(() => undefined);
 
-      // Replace what is on screen. The old position is saved before its document goes.
+      // Replace what is on screen. The old position is saved before its document goes, and a
+      // popover about the old document closes with it.
       saverRef.current?.flush();
+      uiRef.current?.reset();
       viewer.close();
       void loadedRef.current?.destroy();
       loadedRef.current = loaded;
       docIdRef.current = docId;
+      docNameRef.current = picked.file.name;
       viewer.open(loaded.doc, stored?.view);
 
       const pageCount = loaded.doc.numPages;
@@ -328,6 +358,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       if (!shortcut) return;
       // Claimed in every state, so Ctrl with + and - never zoom the browser on this page.
       event.preventDefault();
+      // While the popover has the keyboard the reader does nothing with it.
+      if (isOwnUiEvent(event)) return;
       const viewer = viewerRef.current;
       if (shortcut === 'open') void chooseFile();
       else if (shortcut === 'zoom-in') viewer?.zoomStep(1);
@@ -338,6 +370,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       const factor = wheelZoomFactor(event);
       if (factor === null) return;
       event.preventDefault();
+      if (isOwnUiEvent(event)) return; // a pinch over the popover does not zoom the document
       viewerRef.current?.zoomAt(factor, event.clientX, event.clientY);
     };
     // A counter, because dragenter and dragleave also fire for every child element crossed.

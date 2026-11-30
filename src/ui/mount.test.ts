@@ -44,6 +44,55 @@ describe('mountUi (extension pages)', () => {
     expect(ui!.host.hasAttribute('data-theme')).toBe(false);
   });
 
+  it('reset closes the toolbar and popover and leaves the UI ready for a new selection', async () => {
+    const surface = fakeSurface();
+    await act(() => {
+      ui = mountUi(surface);
+    });
+    const paragraph = document.body.appendChild(document.createElement('p'));
+    paragraph.textContent = 'some text with a needle';
+    const getSelection = window.getSelection;
+    window.getSelection = () =>
+      ({
+        anchorNode: paragraph.firstChild,
+        isCollapsed: false,
+        rangeCount: 1,
+        toString: () => 'needle',
+        getRangeAt: () => ({
+          getBoundingClientRect: () => ({
+            top: 10,
+            bottom: 28,
+            left: 10,
+            right: 90,
+            width: 80,
+            height: 18,
+          }),
+        }),
+      }) as unknown as Selection;
+    try {
+      const toolbar = () => ui!.host.shadowRoot!.querySelector('.st-toolbar');
+      const show = async () => {
+        await act(
+          () => void document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        await act(() => {});
+      };
+      await show();
+      expect(toolbar()).not.toBeNull();
+
+      await act(() => ui!.reset());
+      expect(toolbar()).toBeNull();
+
+      await show();
+      expect(toolbar()).not.toBeNull();
+      expect(ui!.host.isConnected).toBe(true);
+    } finally {
+      window.getSelection = getSelection;
+      paragraph.remove();
+    }
+  });
+
   it('unmount removes the host', async () => {
     await act(() => {
       ui = mountUi(fakeSurface());
