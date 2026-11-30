@@ -17,9 +17,11 @@ import {
   type PickedFile,
 } from '../../lib/reader/files';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
-import { ReaderViewer } from '../../lib/reader/viewer';
+import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
+import { DEFAULT_ZOOM, shortcutFor, wheelZoomFactor } from '../../lib/reader/zoom';
 import { EmptyState } from './EmptyState';
 import { Close } from './icons';
+import { Toolbar } from './Toolbar';
 
 interface OpenDocument {
   name: string;
@@ -39,6 +41,7 @@ const ERROR_MESSAGES: Record<OpenErrorKind, MessageKey> = {
 
 export function App() {
   const [doc, setDoc] = useState<OpenDocument | null>(null);
+  const [status, setStatus] = useState<ViewerStatus | null>(null);
   const [opening, setOpening] = useState(false);
   const [failure, setFailure] = useState<OpenFailure | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
@@ -72,7 +75,7 @@ export function App() {
   // ---- the viewer, created once for the life of the page ----
   useEffect(() => {
     const viewer = new ReaderViewer(containerRef.current!, {
-      onStatus: () => {},
+      onStatus: setStatus,
       onView: () => {},
     });
     viewerRef.current = viewer;
@@ -111,6 +114,7 @@ export function App() {
       viewer.open(loaded.doc, undefined);
 
       setDoc({ name: picked.file.name });
+      setStatus(viewer.status());
       document.title = t('readerTitleDocument', [picked.file.name, BRAND.name]);
       viewer.focus();
       return true;
@@ -138,8 +142,25 @@ export function App() {
     }
   }
 
-  // ---- drop: page-wide ----
+  // ---- keyboard, wheel, pinch, drop: page-wide ----
   useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const shortcut = shortcutFor(event);
+      if (!shortcut) return;
+      // Claimed in every state, so Ctrl with + and - never zoom the browser on this page.
+      event.preventDefault();
+      const viewer = viewerRef.current;
+      if (shortcut === 'open') void chooseFile();
+      else if (shortcut === 'zoom-in') viewer?.zoomStep(1);
+      else if (shortcut === 'zoom-out') viewer?.zoomStep(-1);
+      else viewer?.setZoom(DEFAULT_ZOOM);
+    };
+    const onWheel = (event: WheelEvent): void => {
+      const factor = wheelZoomFactor(event);
+      if (factor === null) return;
+      event.preventDefault();
+      viewerRef.current?.zoomAt(factor, event.clientX, event.clientY);
+    };
     // A counter, because dragenter and dragleave also fire for every child element crossed.
     let depth = 0;
     const onDragEnter = (event: DragEvent): void => {
@@ -167,11 +188,15 @@ export function App() {
       });
     };
 
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
     window.addEventListener('drop', onDrop);
     return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('wheel', onWheel);
       window.removeEventListener('dragenter', onDragEnter);
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragleave', onDragLeave);
@@ -184,6 +209,20 @@ export function App() {
 
   return (
     <div class="rd-app">
+      <Toolbar
+        docName={doc?.name ?? null}
+        status={doc ? status : null}
+        onPage={(page) => viewerRef.current?.goToPage(page)}
+        onPreviousPage={() => viewerRef.current?.previousPage()}
+        onNextPage={() => viewerRef.current?.nextPage()}
+        onZoomStep={(direction) => viewerRef.current?.zoomStep(direction)}
+        onZoom={(zoom) => viewerRef.current?.setZoom(zoom)}
+        onSpread={(spread) => viewerRef.current?.setSpread(spread)}
+        onOpen={() => void chooseFile()}
+        onSettings={sendOpenOptions}
+        onDone={() => viewerRef.current?.focus()}
+      />
+
       <main class="rd-stage">
         {/* pdf.js needs an absolutely positioned container with one child; both stay mounted. */}
         <div class="rd-viewer" ref={containerRef} tabIndex={0}>

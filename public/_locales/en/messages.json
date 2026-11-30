@@ -334,6 +334,74 @@
     "message": "Add one in Settings",
     "description": "Link after readerNoKeyHint that opens the extension's settings page."
   },
+  "readerDocumentName": {
+    "message": "Document name",
+    "description": "Accessible label of the open document's file name in the reader toolbar."
+  },
+  "readerPageField": {
+    "message": "Page",
+    "description": "Accessible label and tooltip of the page number field in the reader toolbar."
+  },
+  "readerPageTotal": {
+    "message": "/ $1",
+    "description": "Shown right after the page number field: $1 is the number of pages, so the toolbar reads like 12 / 68."
+  },
+  "readerPreviousPage": {
+    "message": "Previous page",
+    "description": "Tooltip of the toolbar button that goes to the previous page."
+  },
+  "readerNextPage": {
+    "message": "Next page",
+    "description": "Tooltip of the toolbar button that goes to the next page."
+  },
+  "readerZoomOut": {
+    "message": "Zoom out",
+    "description": "Tooltip of the toolbar button that makes the pages smaller."
+  },
+  "readerZoomIn": {
+    "message": "Zoom in",
+    "description": "Tooltip of the toolbar button that makes the pages larger."
+  },
+  "readerZoomMenu": {
+    "message": "Zoom",
+    "description": "Tooltip and accessible name of the zoom menu button, which shows the current zoom level."
+  },
+  "readerZoomPercent": {
+    "message": "$1%",
+    "description": "A zoom level, $1 is a whole number such as 125."
+  },
+  "readerZoomAuto": {
+    "message": "Automatic",
+    "description": "Zoom menu item: pick a comfortable zoom for the window size."
+  },
+  "readerZoomFitWidth": {
+    "message": "Fit width",
+    "description": "Zoom menu item: make the page as wide as the window."
+  },
+  "readerZoomFitPage": {
+    "message": "Fit page",
+    "description": "Zoom menu item: show the whole page in the window."
+  },
+  "readerViewMenu": {
+    "message": "Page layout",
+    "description": "Tooltip and accessible name of the menu that switches between one and two pages side by side."
+  },
+  "readerViewSingle": {
+    "message": "Single page",
+    "description": "Page layout menu item: one page per row."
+  },
+  "readerViewDouble": {
+    "message": "Two pages",
+    "description": "Page layout menu item: two pages side by side, starting with pages 1 and 2."
+  },
+  "readerViewCover": {
+    "message": "Two pages with cover alone",
+    "description": "Page layout menu item: page 1 on its own, then pages 2 and 3 side by side, like a printed book."
+  },
+  "readerSettings": {
+    "message": "Settings",
+    "description": "Tooltip of the reader toolbar button that opens the extension's settings page."
+  },
   "readerErrorInvalid": {
     "message": "This file is not a PDF, or it is damaged.",
     "description": "Error shown when a chosen file cannot be read as a PDF."

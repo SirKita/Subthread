@@ -48,6 +48,46 @@ body {
   flex-direction: column;
 }
 
+/* ---- toolbar ---- */
+
+.rd-toolbar {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 8px;
+  background: var(--rd-surface);
+  border-bottom: 1px solid var(--rd-line);
+  user-select: none;
+}
+
+.rd-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rd-start {
+  padding-left: 6px;
+}
+
+.rd-end {
+  justify-content: flex-end;
+}
+
+.rd-name {
+  font-weight: 600;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .rd-button {
   display: inline-flex;
   align-items: center;
@@ -86,6 +126,122 @@ body {
 .rd-page-input:focus {
   outline: 2px solid color-mix(in srgb, var(--rd-accent) 60%, transparent);
   outline-offset: 1px;
+}
+
+.rd-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--rd-border);
+}
+
+.rd-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+}
+
+.rd-page-input {
+  box-sizing: content-box;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--rd-border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.rd-page-input:disabled {
+  opacity: 0.3;
+}
+
+.rd-page-total {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rd-zoom-button {
+  min-width: 62px;
+  justify-content: space-between;
+  padding-left: 8px;
+}
+
+.rd-zoom-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- menus ---- */
+
+.rd-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.rd-menu-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 10;
+  min-width: 150px;
+  padding: 4px;
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-radius: 8px;
+  box-shadow: var(--rd-shadow);
+}
+
+/* Menus at the right edge open leftwards so they stay inside the window. */
+.rd-end .rd-menu-list {
+  left: auto;
+  right: 0;
+}
+
+.rd-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 12px 5px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rd-menu-item:hover,
+.rd-menu-item:focus-visible {
+  background: var(--rd-accent-soft);
+}
+
+/* A thin line above the first item of a new group. */
+.rd-menu-item.rd-separated {
+  position: relative;
+  margin-top: 9px;
+}
+
+.rd-menu-item.rd-separated::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--rd-line);
+}
+
+.rd-menu-check {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--rd-accent);
 }
 
 /* ---- stage: the document, or the empty state over it ---- */
