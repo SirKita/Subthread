@@ -10,6 +10,7 @@ import {
   SpreadMode,
 } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import { PDF_IMAGE_RESOURCES } from './pdf';
+import type { PdfRect } from './selection';
 import {
   clampZoom,
   isZoomPreset,
@@ -280,6 +281,38 @@ export class ReaderViewer {
         // The layout has just changed under the view: hold it through the redraw as well.
         this.#hold(view);
       });
+  }
+
+  /**
+   * Rectangles in client coordinates (a selection's rects) as rectangles on `page` in PDF
+   * points, which do not move when the reader zooms. Empty when the page is not on screen.
+   */
+  toPdfRects(
+    page: number,
+    rects: Array<{ left: number; top: number; right: number; bottom: number }>,
+  ): PdfRect[] {
+    const pageView = this.#viewer.getPageView(page - 1) as PageViewLike | undefined;
+    if (!pageView?.div?.isConnected) return [];
+    const box = pageView.div.getBoundingClientRect();
+    const originX = box.left + pageView.div.clientLeft;
+    const originY = box.top + pageView.div.clientTop;
+    const round = (value: number): number => Math.round(value * 10) / 10;
+    return rects.map((rect) => {
+      const [ax = 0, ay = 0] = pageView.viewport.convertToPdfPoint(
+        rect.left - originX,
+        rect.top - originY,
+      );
+      const [bx = 0, by = 0] = pageView.viewport.convertToPdfPoint(
+        rect.right - originX,
+        rect.bottom - originY,
+      );
+      return [
+        round(Math.min(ax, bx)),
+        round(Math.min(ay, by)),
+        round(Math.max(ax, bx)),
+        round(Math.max(ay, by)),
+      ];
+    });
   }
 
   // ---- page navigation ----

@@ -3,11 +3,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearDocuments,
   DB_NAME,
+  DB_VERSION,
   deleteDocument,
   DOCUMENTS_STORE,
   getDocument,
   listDocuments,
   MAX_DOCUMENTS,
+  PAGE_TEXT_STORE,
   putDocument,
   saveView,
   type DocRecord,
@@ -34,7 +36,7 @@ beforeEach(async () => {
 });
 
 describe('reader document store', () => {
-  it('uses one store keyed by docId', async () => {
+  it('keeps documents in a store keyed by docId, and page text in a store of its own', async () => {
     await putDocument(record(1));
     const names = await new Promise<string[]>((resolve, reject) => {
       const open = indexedDB.open(DB_NAME);
@@ -44,7 +46,47 @@ describe('reader document store', () => {
       };
       open.onerror = () => reject(open.error);
     });
-    expect(names).toEqual([DOCUMENTS_STORE]);
+    expect(names.sort()).toEqual([DOCUMENTS_STORE, PAGE_TEXT_STORE]);
+    expect(DB_VERSION).toBe(2);
+  });
+
+  it('upgrades a version 1 database in place, keeping its documents', async () => {
+    // What 1.2.0 created: one store, no pageText.
+    const name = 'subthread-reader-upgrade-test';
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open(name, 1);
+      open.onupgradeneeded = () => {
+        const store = open.result.createObjectStore(DOCUMENTS_STORE, { keyPath: 'docId' });
+        store.createIndex('lastOpened', 'lastOpened');
+        store.put(record(7));
+      };
+      open.onsuccess = () => {
+        open.result.close();
+        resolve();
+      };
+      open.onerror = () => reject(open.error);
+    });
+    // The same upgrade steps db.ts runs for DB_VERSION 2.
+    const upgraded = await new Promise<{ stores: string[]; docs: number }>((resolve, reject) => {
+      const open = indexedDB.open(name, 2);
+      open.onupgradeneeded = () => {
+        const db = open.result;
+        if (!db.objectStoreNames.contains(DOCUMENTS_STORE)) db.createObjectStore(DOCUMENTS_STORE);
+        if (!db.objectStoreNames.contains(PAGE_TEXT_STORE)) {
+          db.createObjectStore(PAGE_TEXT_STORE, { keyPath: ['docId', 'page'] });
+        }
+      };
+      open.onsuccess = () => {
+        const db = open.result;
+        const count = db.transaction(DOCUMENTS_STORE).objectStore(DOCUMENTS_STORE).count();
+        count.onsuccess = () => {
+          resolve({ stores: [...db.objectStoreNames].sort(), docs: count.result });
+          db.close();
+        };
+      };
+      open.onerror = () => reject(open.error);
+    });
+    expect(upgraded).toEqual({ stores: [DOCUMENTS_STORE, PAGE_TEXT_STORE], docs: 1 });
   });
 
   it('round-trips a full record', async () => {

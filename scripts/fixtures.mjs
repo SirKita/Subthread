@@ -97,6 +97,8 @@ const pdfString = (text) => `(${text.replace(/[\\()]/g, (c) => `\\${c}`)})`;
 
 /**
  * pages: [{ size: [w, h], lines: string[], links?: [{ rect, page? , uri? }] }]
+ *   or, for a page that is a picture with no text at all (a "scanned" page):
+ *        [{ size: [w, h], scan: { width, height, gray: Buffer } }]
  * options: { title, userPassword? }
  */
 function buildPdf(pages, options) {
@@ -117,7 +119,8 @@ function buildPdf(pages, options) {
     const pageNum = next++;
     const contentNum = next++;
     const linkNums = (page.links ?? []).map(() => next++);
-    return { pageNum, contentNum, linkNums };
+    const scanNum = page.scan ? next++ : 0;
+    return { pageNum, contentNum, linkNums, scanNum };
   });
   const objectCount = next - 1;
 
@@ -143,20 +146,39 @@ function buildPdf(pages, options) {
   if (crypt) set(ENCRYPT, crypt.dict);
 
   pages.forEach((page, index) => {
-    const { pageNum, contentNum, linkNums } = layout[index];
+    const { pageNum, contentNum, linkNums, scanNum } = layout[index];
     const [width, height] = page.size;
     const top = height - 72;
-    const content = [
-      'BT',
-      '/F1 16 Tf',
-      `72 ${top} Td`,
-      `${pdfString(page.lines[0])} Tj`,
-      '/F1 11 Tf',
-      '0 -28 Td',
-      '15 TL',
-      ...page.lines.slice(1).map((line) => `${pdfString(line)} Tj T*`),
-      'ET',
-    ].join('\n');
+    const content = page.scan
+      ? // The picture, stretched over the whole page. No text operators at all.
+        `q ${width} 0 0 ${height} 0 0 cm /Im1 Do Q`
+      : [
+          'BT',
+          '/F1 16 Tf',
+          `72 ${top} Td`,
+          `${pdfString(page.lines[0])} Tj`,
+          '/F1 11 Tf',
+          '0 -28 Td',
+          '15 TL',
+          ...page.lines.slice(1).map((line) => `${pdfString(line)} Tj T*`),
+          'ET',
+        ].join('\n');
+    if (page.scan) {
+      let pixels = deflateSync(page.scan.gray, { level: 9 });
+      if (crypt) pixels = crypt.encrypt(scanNum, pixels);
+      set(
+        scanNum,
+        Buffer.concat([
+          Buffer.from(
+            `<< /Type /XObject /Subtype /Image /Width ${page.scan.width} /Height ${page.scan.height} ` +
+              `/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${pixels.length} >>\nstream\n`,
+            'latin1',
+          ),
+          pixels,
+          Buffer.from('\nendstream', 'latin1'),
+        ]),
+      );
+    }
     let data = deflateSync(Buffer.from(content, 'latin1'), { level: 9 });
     if (crypt) data = crypt.encrypt(contentNum, data);
     set(
@@ -181,10 +203,13 @@ function buildPdf(pages, options) {
     });
 
     const annots = linkNums.length ? ` /Annots [${linkNums.map((n) => `${n} 0 R`).join(' ')}]` : '';
+    const resources = page.scan
+      ? `<< /XObject << /Im1 ${scanNum} 0 R >> >>`
+      : `<< /Font << /F1 ${FONT} 0 R >> >>`;
     set(
       pageNum,
       `<< /Type /Page /Parent ${PAGES} 0 R /MediaBox [0 0 ${width} ${height}] ` +
-        `/Resources << /Font << /F1 ${FONT} 0 R >> >> /Contents ${contentNum} 0 R${annots} >>`,
+        `/Resources ${resources} /Contents ${contentNum} 0 R${annots} >>`,
     );
   });
 
@@ -265,9 +290,31 @@ function writeFixtures() {
   const whole = buildPdf(textPages(2), { title: 'Subthread truncated fixture' });
   write('truncated.pdf', whole.subarray(0, 420));
 
+  // A text page, a "scanned" page (a picture of text lines, no text layer), a text page.
+  const mixed = textPages(3);
+  mixed[1] = { size: A4, scan: fakeScan(298, 421) };
+  write('scanned.pdf', buildPdf(mixed, { title: 'Subthread scanned page fixture' }));
+
   // One line of Japanese in a font that is not embedded, encoded with a predefined character
   // map: pdf.js has to load UniJIS-UCS2-H from its bundled cMaps to read it.
   write('cjk.pdf', buildCjkPdf());
+}
+
+/** A grey picture that looks like a scanned page: paper, with dark bars where lines would be. */
+function fakeScan(width, height) {
+  const gray = Buffer.alloc(width * height, 238);
+  const next = lcg(4242);
+  for (let line = 0; line < 24; line++) {
+    const top = 40 + line * 15;
+    const length = Math.floor(width * (0.55 + next() * 0.3));
+    for (let y = top; y < top + 6; y++) {
+      for (let x = 34; x < 34 + length && x < width - 20; x++) {
+        // Words and gaps, so it does not compress to nothing and reads as text at a glance.
+        gray[y * width + x] = (x + line * 7) % 23 < 4 ? 238 : 60;
+      }
+    }
+  }
+  return { width, height, gray };
 }
 
 function buildCjkPdf() {
