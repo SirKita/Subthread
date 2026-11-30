@@ -3,20 +3,33 @@ import { BRAND } from '../../lib/brand';
 import { t, type MessageKey } from '../../lib/i18n';
 import { sendGetConfig, sendOpenOptions } from '../../lib/messaging/protocol';
 import {
+  clearDocuments,
+  deleteDocument,
+  getDocument,
+  listDocuments,
+  putDocument,
+  saveView,
+  type DocRecord,
+} from '../../lib/reader/db';
+import { docIdFor, isDocId } from '../../lib/reader/doc-id';
+import {
   classifyHandleError,
   ReaderError,
   toReaderError,
   type OpenErrorKind,
 } from '../../lib/reader/errors';
 import {
+  canReadWithoutAsking,
   dragHasFiles,
   fileFromDrop,
+  fileFromHandle,
   PDF_ACCEPT,
   pickPdf,
   supportsFilePicker,
   type PickedFile,
 } from '../../lib/reader/files';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
+import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
 import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
 import { DEFAULT_ZOOM, shortcutFor, wheelZoomFactor } from '../../lib/reader/zoom';
 import { EmptyState } from './EmptyState';
@@ -24,11 +37,14 @@ import { Close } from './icons';
 import { Toolbar } from './Toolbar';
 
 interface OpenDocument {
+  docId: string;
   name: string;
 }
 
 interface OpenFailure {
   kind: OpenErrorKind;
+  /** The recent file that failed, when the failure came from the recent files list. */
+  docId?: string;
 }
 
 const ERROR_MESSAGES: Record<OpenErrorKind, MessageKey> = {
@@ -39,11 +55,30 @@ const ERROR_MESSAGES: Record<OpenErrorKind, MessageKey> = {
   unknown: 'readerErrorUnknown',
 };
 
+/** The tab remembers its document in the URL fragment, so a reload can reopen it. */
+const HASH_PREFIX = '#doc=';
+
+function docIdFromHash(): string | null {
+  const value = location.hash.startsWith(HASH_PREFIX)
+    ? location.hash.slice(HASH_PREFIX.length)
+    : '';
+  return isDocId(value) ? value : null;
+}
+
+function rememberInHash(docId: string | null): void {
+  history.replaceState(null, '', docId ? HASH_PREFIX + docId : location.pathname);
+}
+
 export function App() {
   const [doc, setDoc] = useState<OpenDocument | null>(null);
   const [status, setStatus] = useState<ViewerStatus | null>(null);
+  /** True until the page has decided whether a reload can reopen its document. */
+  const [starting, setStarting] = useState(true);
   const [opening, setOpening] = useState(false);
   const [failure, setFailure] = useState<OpenFailure | null>(null);
+  const [recents, setRecents] = useState<DocRecord[]>([]);
+  /** A document a reload could not reopen: shown first in the recent files. */
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -51,6 +86,14 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const viewerRef = useRef<ReaderViewer | null>(null);
   const loadedRef = useRef<LoadedPdf | null>(null);
+  const saverRef = useRef<ViewSaver | null>(null);
+  const docIdRef = useRef<string | null>(null);
+  /**
+   * The open document's file handle. Chrome keeps read access to a file only while some page
+   * still holds a handle to it, so holding it here keeps access alive for as long as the
+   * document is on screen (for example for a second reader tab that reopens the same file).
+   */
+  const handleRef = useRef<FileSystemFileHandle | null>(null);
   /** Counts open attempts so a slow one cannot replace a newer one. */
   const attemptRef = useRef(0);
 
@@ -74,20 +117,68 @@ export function App() {
 
   // ---- the viewer, created once for the life of the page ----
   useEffect(() => {
+    const saver = createViewSaver((view) => {
+      const docId = docIdRef.current;
+      if (docId) void saveView(docId, view).catch(() => {});
+    });
+    saverRef.current = saver;
     const viewer = new ReaderViewer(containerRef.current!, {
       onStatus: setStatus,
-      onView: () => {},
+      onView: (view) => saver.schedule(view),
     });
     viewerRef.current = viewer;
 
+    const flush = (): void => {
+      if (document.visibilityState === 'hidden') saver.flush();
+    };
+    document.addEventListener('visibilitychange', flush);
+    window.addEventListener('pagehide', saver.flush);
+
+    void start();
+
     return () => {
+      document.removeEventListener('visibilitychange', flush);
+      window.removeEventListener('pagehide', saver.flush);
+      saver.flush();
       viewer.destroy();
       void loadedRef.current?.destroy();
     };
+    // eslint note: runs once; start() reads only refs and the URL.
   }, []);
 
-  /** Open a PDF in this tab, replacing the current document. Resolves true when it is on screen. */
-  async function open(picked: PickedFile): Promise<boolean> {
+  /** After a load or reload: reopen this tab's document if access is still granted. */
+  async function start(): Promise<void> {
+    const wanted = docIdFromHash();
+    try {
+      const stored = await listDocuments();
+      setRecents(stored);
+      const record = wanted ? stored.find((entry) => entry.docId === wanted) : undefined;
+      if (record?.handle && (await canReadWithoutAsking(record.handle))) {
+        const file = await fileFromHandle(record.handle, false);
+        if (await open({ file, handle: record.handle }, { quiet: true })) return;
+      }
+      // Not reopened: the empty state, with that document first in the recent files.
+      setPinnedId(record ? record.docId : null);
+      if (!record) rememberInHash(null);
+    } catch {
+      // The store or the file is unavailable: start empty, the user can open a file.
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function refreshRecents(): Promise<void> {
+    setRecents(await listDocuments().catch(() => []));
+  }
+
+  /**
+   * Open a PDF in this tab, replacing the current document. Resolves true when it is on screen.
+   * `quiet` suppresses the error message (a reload falls back to the empty state instead).
+   */
+  async function open(
+    picked: PickedFile,
+    options: { quiet?: boolean; fromRecent?: string } = {},
+  ): Promise<boolean> {
     const viewer = viewerRef.current;
     if (!viewer) return false;
     const attempt = ++attemptRef.current;
@@ -101,25 +192,57 @@ export function App() {
       } catch (error) {
         throw toReaderError(error, classifyHandleError);
       }
+      // Identity first: pdf.js takes the buffer away when it starts parsing.
+      const docId = await docIdFor(bytes);
       const loaded = await loadPdf(bytes);
       if (!current()) {
         void loaded.destroy();
         return false;
       }
+      const stored = await getDocument(docId).catch(() => undefined);
 
-      // Replace what is on screen.
+      // Replace what is on screen. The old position is saved before its document goes.
+      saverRef.current?.flush();
       viewer.close();
       void loadedRef.current?.destroy();
       loadedRef.current = loaded;
-      viewer.open(loaded.doc, undefined);
+      docIdRef.current = docId;
+      viewer.open(loaded.doc, stored?.view);
 
-      setDoc({ name: picked.file.name });
+      const pageCount = loaded.doc.numPages;
+      const handle = picked.handle ?? stored?.handle;
+      handleRef.current = handle ?? null;
+      const record: DocRecord = {
+        docId,
+        name: picked.file.name,
+        size: picked.file.size,
+        pageCount,
+        lastOpened: Date.now(),
+        view: normalizeView(stored?.view, pageCount),
+        ...(handle ? { handle } : {}),
+      };
+      // Reading must work even if the store does not: a failed write only loses "recent".
+      await putDocument(record).catch(() => {});
+      // The file behind a recent entry has changed on disk: its old entry describes bytes
+      // that no longer exist.
+      if (options.fromRecent && options.fromRecent !== docId) {
+        await deleteDocument(options.fromRecent).catch(() => {});
+      }
+
+      setDoc({ docId, name: record.name });
       setStatus(viewer.status());
-      document.title = t('readerTitleDocument', [picked.file.name, BRAND.name]);
+      setPinnedId(null);
+      rememberInHash(docId);
+      document.title = t('readerTitleDocument', [record.name, BRAND.name]);
       viewer.focus();
       return true;
     } catch (error) {
-      if (current()) setFailure({ kind: error instanceof ReaderError ? error.kind : 'unknown' });
+      if (current() && !options.quiet) {
+        setFailure({
+          kind: error instanceof ReaderError ? error.kind : 'unknown',
+          docId: options.fromRecent,
+        });
+      }
       return false;
     } finally {
       if (current()) setOpening(false);
@@ -140,6 +263,44 @@ export function App() {
     } catch (error) {
       setFailure({ kind: error instanceof ReaderError ? error.kind : 'unknown' });
     }
+  }
+
+  /** A click on a recent file. Runs inside the click, so the browser may ask for access. */
+  async function openRecent(record: DocRecord): Promise<void> {
+    if (!record.handle) {
+      // No handle was ever offered for this file: the user has to point at it again.
+      await chooseFile();
+      return;
+    }
+    try {
+      const file = await fileFromHandle(record.handle, true);
+      await open({ file, handle: record.handle }, { fromRecent: record.docId });
+    } catch (error) {
+      setFailure({
+        kind: error instanceof ReaderError ? error.kind : 'unknown',
+        docId: record.docId,
+      });
+    } finally {
+      await refreshRecents();
+    }
+  }
+
+  async function removeRecent(docId: string): Promise<void> {
+    await deleteDocument(docId).catch(() => {});
+    if (failure?.docId === docId) setFailure(null);
+    if (pinnedId === docId) {
+      setPinnedId(null);
+      rememberInHash(null);
+    }
+    await refreshRecents();
+  }
+
+  async function clearRecents(): Promise<void> {
+    await clearDocuments().catch(() => {});
+    setPinnedId(null);
+    setFailure(null);
+    rememberInHash(null);
+    await refreshRecents();
   }
 
   // ---- keyboard, wheel, pinch, drop: page-wide ----
@@ -205,7 +366,10 @@ export function App() {
     // eslint note: the handlers reach state through refs, so one registration is enough.
   }, []);
 
-  const showEmpty = !doc;
+  const orderedRecents = pinnedId
+    ? [...recents].sort((a, b) => Number(b.docId === pinnedId) - Number(a.docId === pinnedId))
+    : recents;
+  const showEmpty = !doc && !starting;
 
   return (
     <div class="rd-app">
@@ -231,8 +395,12 @@ export function App() {
 
         {showEmpty && (
           <EmptyState
+            recents={orderedRecents}
             hasApiKey={hasApiKey}
             onOpen={() => void chooseFile()}
+            onOpenRecent={(record) => void openRecent(record)}
+            onRemoveRecent={(docId) => void removeRecent(docId)}
+            onClearRecents={() => void clearRecents()}
             onSettings={sendOpenOptions}
           />
         )}
@@ -240,6 +408,15 @@ export function App() {
         {failure && (
           <div class="rd-error" role="alert">
             <span class="rd-error-text">{t(ERROR_MESSAGES[failure.kind])}</span>
+            {failure.kind === 'missing' && failure.docId && (
+              <button
+                type="button"
+                class="rd-secondary"
+                onClick={() => void removeRecent(failure.docId!)}
+              >
+                {t('readerRecentRemove')}
+              </button>
+            )}
             <button
               type="button"
               class="rd-button"

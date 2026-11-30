@@ -334,6 +334,22 @@
     "message": "Add one in Settings",
     "description": "Link after readerNoKeyHint that opens the extension's settings page."
   },
+  "readerRecentTitle": {
+    "message": "Recent files",
+    "description": "Heading of the list of recently opened PDFs in the empty reader."
+  },
+  "readerRecentPage": {
+    "message": "p. $1 of $2",
+    "description": "Reading position of a recent file: $1 is the page reached, $2 the number of pages. Keep the abbreviation short."
+  },
+  "readerRecentRemove": {
+    "message": "Remove from recent files",
+    "description": "Tooltip of the button that removes one entry from the recent files list. Also a button offered when a recent file can no longer be found."
+  },
+  "readerRecentClear": {
+    "message": "Clear recent files",
+    "description": "Button under the recent files list that removes every entry. It does not delete any file."
+  },
   "readerDocumentName": {
     "message": "Document name",
     "description": "Accessible label of the open document's file name in the reader toolbar."
