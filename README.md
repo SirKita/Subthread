@@ -5,6 +5,9 @@ with **Explain** / **Ask**, and stream the answer into a small popover — a sub
 main conversation, without touching it. Follow-ups continue in the same popover, and threads are
 saved to a local history per conversation. Answers use your own Anthropic API key (BYOK).
 
+It also carries a PDF reader page of its own (1.2.0: a plain reader; side questions about a PDF
+come in a later version).
+
 ## Prerequisites
 
 - Node 18+ and [pnpm](https://pnpm.io)
@@ -18,6 +21,7 @@ saved to a local history per conversation. Answers use your own Anthropic API ke
 | `pnpm build`     | Production build to `.output/chrome-mv3`                            |
 | `pnpm zip`       | Store-uploadable zip in `.output/`                                  |
 | `pnpm icons`     | Re-render `public/icon/source.svg` to the manifest PNG sizes        |
+| `pnpm fixtures`  | Regenerate the PDF test fixtures in `tests/fixtures/`               |
 | `pnpm test`      | Run the unit tests once (Vitest)                                    |
 | `pnpm typecheck` | `tsc --noEmit`                                                      |
 | `pnpm lint`      | ESLint                                                              |
@@ -95,7 +99,8 @@ Known limitations in 1.2.0:
 
 The UI follows the browser's UI language (`chrome.i18n`). English and German ship today, in
 `public/_locales/<lang>/messages.json`; answers themselves follow the conversation's language, not
-the browser's. To check a locale, start Chrome in that language and load the unpacked build:
+the browser's. English is the reference catalog and German may lag behind it: the PDF reader is
+English only for now. To check a locale, start Chrome in that language and load the unpacked build:
 
 - Windows: `chrome.exe --lang=de --user-data-dir=%TEMP%\chrome-de` (a fresh profile, so the
   language is not cached from an earlier run)

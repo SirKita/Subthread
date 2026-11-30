@@ -9,6 +9,9 @@ Explain/Ask toolbar, and stream a side answer into a small popover without touch
 conversation. Answers come from the Anthropic Messages API with the user's own key (BYOK);
 follow-ups stay in the popover and threads are saved to a local, per-conversation history.
 
+Since 1.2.0 it also has a PDF reader page (`reader.html`, pdf.js): open, render, navigate, zoom,
+remember, recents, dark mode, two-page. No popover, selection toolbar or API call there yet.
+
 ## Hard constraints (never change these)
 
 - Manifest permissions are exactly `storage` plus the host permission
@@ -17,19 +20,27 @@ follow-ups stay in the popover and threads are saved to a local, per-conversatio
   by the background worker, and `get-config` returns non-secret settings only (`handlers.ts`).
 - `api.anthropic.com` is the only network destination. No other fetch, anywhere.
 - No telemetry, analytics, or logging of user text. Dev dumps and logs carry lengths, never content.
-- No new dependencies without flagging it first. Runtime dependency today: `preact` only.
+- No new dependencies without flagging it first. Runtime dependencies today: `preact` and
+  `pdfjs-dist`, pinned to exactly 6.5.438 (no caret).
 
 ## Repo map
 
 - `wxt.config.ts` — manifest: name/description via `__MSG_appName__`/`__MSG_appDescription__`
-  (`default_locale` en), permissions, icons; a Vite `load` hook slims the bundled English fallback.
+  (`default_locale` en), permissions, the extension-page CSP, icons; a Vite `load` hook slims the
+  bundled English fallback; a `build:publicAssets` hook copies pdf.js's runtime assets to `pdfjs/`.
 - `public/_locales/<lang>/messages.json` — every user-visible string (en, de). `src/lib/i18n.ts` —
   `t(key, substitutions?)` over `chrome.i18n` with typed keys and an English fallback.
-- `package.json` — scripts: `dev`, `build`, `zip`, `check` (typecheck + lint + test), `icons`.
+- `package.json` — scripts: `dev`, `build`, `zip`, `check` (typecheck + lint + test), `icons`,
+  `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`).
 - `src/entrypoints/background.ts` — service worker: streaming port, one-shot messages, action click.
 - `src/entrypoints/claude.content.ts` — content script on `https://claude.ai/*`: builds the chat
   `Surface`, mounts the shadow-root UI; Ctrl/Cmd+Shift+D structure dump hotkey.
 - `src/entrypoints/options/` — settings page: key, model, context slider, web search, clear history.
+- `src/entrypoints/reader/` — PDF reader page (unlisted `reader.html`): `App.tsx` (open flows,
+  recents, theme, page-wide keys, wheel and drop), `Toolbar.tsx`, `Menu.tsx`, `EmptyState.tsx`.
+- `src/lib/reader/` — `pdf.ts` (the only `getDocument`), `viewer.ts` (`ReaderViewer` over pdf.js),
+  `db.ts` (IndexedDB records), `doc-id.ts`, `view-state.ts`, `zoom.ts`, `theme.ts`, `files.ts`
+  (picker, drop, handles), `errors.ts`, `relative-time.ts`.
 - `src/lib/api/` — `claude-client.ts` (fetch + SSE stream, `Block` content, web search tool,
   citations → sources), `sse.ts` (parser), `errors.ts` (`ApiError` kinds), `prompts.ts` (system/user
   prompts, `buildRequest`).
@@ -37,8 +48,8 @@ follow-ups stay in the popover and threads are saved to a local, per-conversatio
   `naive.ts` (fallback), `budget.ts` (token estimate, trimming order), `dump.ts` (structure dump).
 - `src/lib/messaging/` — `protocol.ts` (message types, port name), `port.ts` (content-side
   stream client), `handlers.ts` (background-side handlers).
-- `src/lib/storage/settings.ts` — settings (key, model, context level, `webSearch`) and context
-  levels. `src/lib/history/store.ts` — saved threads, 50 per conversation, 300 total, eviction when
+- `src/lib/storage/settings.ts` — settings (key, model, context level, `webSearch`, `readerTheme`)
+  and context levels. `src/lib/history/store.ts` — saved threads, 50 per conversation, 300 total, eviction when
   storage is full.
 - `src/lib/brand.ts` — product name; `_locales/en` `appName`/`appDescription` must match (tested).
 - `src/ui/` — `surface.ts` (`Surface`, the one page-specific input), `App.tsx` (selection → toolbar
@@ -126,19 +137,50 @@ follow-ups stay in the popover and threads are saved to a local, per-conversatio
   update keeps its previous version.
 - **`MessageKey` is `keyof` a typed JSON import** of `_locales/en/messages.json`: a typo fails
   typecheck, no generator. `t()` falls back to English when `chrome.i18n` lacks the key or is absent.
+- **The reader keeps pdf.js behind two files.** `pdf.ts` and `viewer.ts` use pdf.js core plus its
+  viewer components (`PDFViewer`, `EventBus`, `PDFLinkService`), not the prebuilt viewer, a whole app
+  we would have to patch. The Preact UI speaks `ViewState`, `Zoom` and `Spread` only. pdf.js 6
+  postdates most training data: read the installed types and source, not memory.
+- **Bytes only.** A PDF is opened from bytes the user picked or dropped. Never pass a `url` to
+  `getDocument`: pdf.js would fetch it. Its own workers, cMaps, standard fonts, wasm decoders, ICC
+  profile and license files ship in the zip and load from the extension's own origin. No CDN.
+- **CSP `'wasm-unsafe-eval'` on extension pages.** pdf.js decodes JPEG 2000, JBIG2 and ICC colour
+  with bundled WebAssembly; the default CSP forces its JavaScript decoders (a JPEG 2000 page: 10.3 s
+  instead of 1.5 s). Not a permission, no remote code; no other manifest key changes for the reader.
+- **Reader data is one IndexedDB store (`db.ts`), no `unlimitedStorage`.** At most 20 records, oldest
+  `lastOpened` evicted: `{ docId, name, size, pageCount, lastOpened, view, handle? }`. `docId` is the
+  SHA-256 of the file bytes, because pdf.js's fingerprint can repeat across edited copies. The tab
+  keeps its `docId` in the URL fragment so a reload finds its document.
+- **File handles, never copies; access is Chrome's to give.** Measured in Chrome 157: after a reload
+  a stored handle reports `prompt` unless another open tab still holds that file, so a reload usually
+  shows the empty state with that document first in recents, and one click asks again. Chrome refuses
+  stored handles in protected folders (AppData, so temp): `fileFromDrop` keeps only readable ones.
+- **A restored position is held while pages draw (`#settle` in `viewer.ts`).** pdf.js rounds a page
+  box down to device pixels when it first draws it, so a position restored before that lands a few
+  pixels off and would creep with every reopen. For 3 s each `pagerendered` puts the view back, until
+  the user acts or something else scrolls; nothing is saved meanwhile. `view.page` is the toolbar's
+  page, `top`/`left` are PDF points relative to it.
+- **Reader and key.** The reader never reads `settings`: `get-config` carries `hasApiKey` and
+  `readerTheme`, `set-reader-theme` stores the theme, so no second page handles the key.
+- **Reader chrome.** The toolbar `preventDefault`s mousedown (not on the page field) so focus and
+  selection stay in the document and scrolling keys work after a click. `.rd-stage` and `.rd-viewer`
+  are stacking contexts: pdf.js's loading overlay has its own z-index and otherwise covers the menus.
+  Dark pages are `invert(0.9) hue-rotate(180deg)` on the page canvas, images included (by decision).
 
 ## Workflow
 
 - `pnpm check` (typecheck + lint + test) must pass before every commit.
 - One commit per brief item. Prefixes as in history: `feat(popover):`, `fix:`, `docs:`, `chore:`.
 - `DEBUG` flags in `claude.content.ts` and `input-guard.ts` stay `false` in commits.
-- Line endings are LF on every platform (`.gitattributes`: `* text=auto eol=lf`, png and zip
+- Line endings are LF on every platform (`.gitattributes`: `* text=auto eol=lf`; png, zip and pdf
   binary). A CRLF checkout changes the bytes of `public/_locales/*/messages.json` in the zip and
   trips Prettier.
 - No user-visible string literals in `src/`: add the string to `public/_locales/en/messages.json`
-  (with a translator description) and use `t()`. Every locale file must carry the full key set;
-  `i18n.test.ts` fails otherwise. Prompts in `prompts.ts` are not UI strings and stay English.
-- Git tags `phase-0` … `phase-6` mark accepted states. A tag may be moved only for a hotfix to that
+  (with a translator description) and use `t()`. English is the reference catalog: another locale
+  may lag behind it (missing keys fall back to English; the reader is English only) but must not
+  carry a key English lacks; `i18n.test.ts` checks that and placeholders. Prompts in `prompts.ts`
+  are not UI strings and stay English.
+- Git tags `phase-0` … `phase-7` mark accepted states. A tag may be moved only for a hotfix to that
   same phase before the next phase starts; after that it is frozen.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
   exported signatures; test results; deviations from the brief and why; unsure/guessed (be
@@ -153,3 +195,5 @@ follow-ups stay in the popover and threads are saved to a local, per-conversatio
 - Passive row cache for the virtualized transcript: backlog, not planned.
 - storage.local is readable by content scripts; key isolation is by code path. Hardening: route
   history through the background and set the access level to trusted contexts.
+- Reader: password-protected PDFs, search and outline (Phase 9), the popover (Phase 8), touch pinch;
+  `docs/PRIVACY.md` and `docs/STORE_LISTING.md` do not cover it yet (1.2.0 is not for the store).
