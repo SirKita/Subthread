@@ -14,7 +14,8 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
-    "icons": "node scripts/icons.mjs"
+    "icons": "node scripts/icons.mjs",
+    "fixtures": "node scripts/fixtures.mjs"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

@@ -4,3 +4,5 @@
 
 *.png binary
 *.zip binary
+# PDF test fixtures: a small one can look like text to git, and a changed byte breaks it.
+*.pdf binary

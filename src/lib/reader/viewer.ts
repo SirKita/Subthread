@@ -1,0 +1,380 @@
+// The reader's wrapper around pdf.js's viewer components (PDFViewer, EventBus, PDFLinkService):
+// continuous vertical scroll, text layer, links. The Preact UI talks to this class only, in the
+// reader's own terms (ViewState, Zoom, Spread), so pdf.js stays behind one file.
+import { AnnotationEditorType, AnnotationMode, type PDFDocumentProxy } from 'pdfjs-dist';
+import {
+  EventBus,
+  LinkTarget,
+  PDFLinkService,
+  PDFViewer,
+  SpreadMode,
+} from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { PDF_IMAGE_RESOURCES } from './pdf';
+import {
+  clampZoom,
+  isZoomPreset,
+  normalizeView,
+  type Spread,
+  type ViewState,
+  type Zoom,
+} from './view-state';
+import { accumulateZoom, stepZoom } from './zoom';
+
+/** What the toolbar shows. */
+export interface ViewerStatus {
+  page: number;
+  pageCount: number;
+  /** The zoom setting: a preset that follows the window, or a fixed factor. */
+  zoom: Zoom;
+  /** The factor actually on screen (1 = 100%), whatever the setting. */
+  zoomFactor: number;
+  spread: Spread;
+}
+
+export interface ViewerCallbacks {
+  /** Page, zoom or layout changed. */
+  onStatus(status: ViewerStatus): void;
+  /** The reading position changed (scroll, zoom, layout). Not called while a view is restored. */
+  onView(view: ViewState): void;
+}
+
+const SPREAD_MODES: Record<Spread, number> = {
+  single: SpreadMode.NONE,
+  double: SpreadMode.ODD, // pages 1-2, 3-4, …
+  cover: SpreadMode.EVEN, // page 1 alone, then 2-3, 4-5, …
+};
+
+function spreadOf(mode: number): Spread {
+  if (mode === SpreadMode.ODD) return 'double';
+  if (mode === SpreadMode.EVEN) return 'cover';
+  return 'single';
+}
+
+/** How long a wheel or pinch zoom shows the stretched page before it is redrawn sharp. */
+const ZOOM_REDRAW_DELAY_MS = 300;
+/** Give up waiting for every page size after this long (very large documents). */
+const ALL_PAGES_TIMEOUT_MS = 10_000;
+/** How long a restored position is held in place while the first pages are drawn. */
+const SETTLE_MS = 3_000;
+/** Two positions closer than this many PDF points are the same position. */
+const SAME_POSITION_PT = 0.6;
+/** A scroll further than this from where a restore put the view was not caused by drawing. */
+const SETTLE_REACH_PX = 48;
+
+const samePoint = (a: number | null, b: number | null): boolean =>
+  a === null || b === null ? a === b : Math.abs(a - b) <= SAME_POSITION_PT;
+
+interface PageViewLike {
+  div: HTMLElement;
+  viewport: { convertToPdfPoint(x: number, y: number): number[] };
+}
+
+export class ReaderViewer {
+  readonly container: HTMLDivElement;
+  readonly #eventBus = new EventBus();
+  readonly #viewer: PDFViewer;
+  readonly #linkService: PDFLinkService;
+  readonly #callbacks: ViewerCallbacks;
+  readonly #abort = new AbortController();
+
+  #doc: PDFDocumentProxy | null = null;
+  /** Bumped per document so late callbacks of a replaced document are ignored. */
+  #generation = 0;
+  /** The view to apply once the pages exist; null once the document is being read. */
+  #pendingView: ViewState | null = null;
+  /** A restored view that is still being held in place (see #settle); null otherwise. */
+  #settleView: ViewState | null = null;
+  #settleUntil = 0;
+  /** Scroll position right after the last restore: [left, top]. */
+  #settleScroll: [number, number] = [0, 0];
+  #userActed = false;
+  #zoomCarry = 1;
+
+  /** `container` must be an absolutely positioned div whose first child is a div. */
+  constructor(container: HTMLDivElement, callbacks: ViewerCallbacks) {
+    this.container = container;
+    this.#callbacks = callbacks;
+    this.#linkService = new PDFLinkService({
+      eventBus: this.#eventBus,
+      // Links that leave the document open in a new tab and tell the target nothing about us.
+      externalLinkTarget: LinkTarget.BLANK,
+      externalLinkRel: 'noopener noreferrer',
+    });
+    this.#viewer = new PDFViewer({
+      container,
+      viewer: container.firstElementChild as HTMLDivElement,
+      eventBus: this.#eventBus,
+      linkService: this.#linkService,
+      // Links and note popups, but forms are drawn as part of the page, not as inputs.
+      annotationMode: AnnotationMode.ENABLE,
+      // No annotation editing at all (pdf.js would otherwise build its editor UI manager).
+      annotationEditorMode: AnnotationEditorType.DISABLE,
+      imageResourcesPath: PDF_IMAGE_RESOURCES,
+    });
+    this.#linkService.setViewer(this.#viewer);
+
+    this.#eventBus.on('pagesinit', () => this.#applyPendingView());
+    this.#eventBus.on('pagechanging', () => this.#emitStatus());
+    this.#eventBus.on('scalechanging', () => this.#emitStatus());
+    this.#eventBus.on('spreadmodechanged', () => this.#emitStatus());
+    this.#eventBus.on('updateviewarea', () => this.#emitView());
+    this.#eventBus.on('pagerendered', () => this.#settle());
+
+    // Anything the user does to move around ends "restore" mode (see #settle).
+    const acted = (): void => this.#acted();
+    const { signal } = this.#abort;
+    for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) {
+      container.addEventListener(type, acted, { passive: true, signal });
+    }
+  }
+
+  get hasDocument(): boolean {
+    return this.#doc !== null;
+  }
+
+  /** Show `doc`, restoring `view` (the stored view of this document, or the default). */
+  open(doc: PDFDocumentProxy, view: unknown): void {
+    this.#generation++;
+    this.#doc = doc;
+    this.#pendingView = normalizeView(view, doc.numPages);
+    this.#settleView = null;
+    this.#userActed = false;
+    this.#zoomCarry = 1;
+    this.#viewer.setDocument(doc);
+    this.#linkService.setDocument(doc, null);
+  }
+
+  /** Remove the current document from the page. The caller destroys the document itself. */
+  close(): void {
+    this.#generation++;
+    this.#doc = null;
+    this.#pendingView = null;
+    this.#settleView = null;
+    // pdf.js's own typings omit null here although the method handles it.
+    this.#viewer.setDocument(null as unknown as PDFDocumentProxy);
+    this.#linkService.setDocument(null, null);
+  }
+
+  destroy(): void {
+    this.close();
+    this.#abort.abort();
+  }
+
+  focus(): void {
+    this.container.focus({ preventScroll: true });
+  }
+
+  // ---- reading position ----
+
+  /** Where the reader is now, or null before a document is on screen. */
+  currentView(): ViewState | null {
+    if (!this.#doc || this.#pendingView) return null;
+    const viewer = this.#viewer;
+    const page = viewer.currentPageNumber;
+    const pageView = viewer.getPageView(page - 1) as PageViewLike | undefined;
+    if (!pageView?.div?.isConnected) return null;
+    // The viewport's top-left corner relative to the page's content box, in CSS pixels, then
+    // in PDF points so the position survives zoom and window size.
+    const box = this.container.getBoundingClientRect();
+    const pageBox = pageView.div.getBoundingClientRect();
+    const x = box.left + this.container.clientLeft - (pageBox.left + pageView.div.clientLeft);
+    const y = box.top + this.container.clientTop - (pageBox.top + pageView.div.clientTop);
+    const [left = 0, top = 0] = pageView.viewport.convertToPdfPoint(x, y);
+    return {
+      page,
+      top: Math.round(top * 100) / 100,
+      left: Math.round(left * 100) / 100,
+      scale: this.#zoom(),
+      spread: spreadOf(viewer.spreadMode),
+    };
+  }
+
+  #applyPendingView(): void {
+    const view = this.#pendingView;
+    if (!view || !this.#doc) return;
+    this.#restore(view);
+    this.#pendingView = null;
+    // The start of the document needs no holding: there is nothing above it to move it.
+    if (view.page > 1 || view.top !== null) this.#hold(view);
+    this.#emitStatus();
+    this.#reapplyWhenSizesKnown(view);
+  }
+
+  #acted(): void {
+    this.#userActed = true;
+    this.#settleView = null;
+  }
+
+  /**
+   * pdf.js gives a page its final size only when it first draws it: the box is then rounded
+   * down to whole device pixels, a few pixels smaller than the placeholder. A position restored
+   * before the pages above it were drawn therefore ends up those few pixels off, and a reader
+   * who reopened a document again and again without scrolling would creep down the page. So
+   * for a short while after a restore, each drawn page puts the view back where it was saved,
+   * until the user moves. Views are not reported while this lasts, so a position that is
+   * still settling is never stored.
+   */
+  #settle(): void {
+    const view = this.#holding();
+    if (!view) return;
+    const now = this.currentView();
+    if (now?.page === view.page && samePoint(now.top, view.top) && samePoint(now.left, view.left)) {
+      return;
+    }
+    this.#restore(view);
+    this.#settleScroll = [this.container.scrollLeft, this.container.scrollTop];
+  }
+
+  #hold(view: ViewState): void {
+    this.#settleView = view;
+    this.#settleUntil = performance.now() + SETTLE_MS;
+    this.#settleScroll = [this.container.scrollLeft, this.container.scrollTop];
+  }
+
+  /**
+   * The view being held in place, or null. Holding ends by itself after SETTLE_MS, and at once
+   * when the view has moved further than drawing can explain: then something else scrolled
+   * (the scrollbar, find-in-page, a link) and that position is the one to keep.
+   */
+  #holding(): ViewState | null {
+    if (!this.#settleView) return null;
+    const [left, top] = this.#settleScroll;
+    const moved =
+      Math.abs(this.container.scrollLeft - left) > SETTLE_REACH_PX ||
+      Math.abs(this.container.scrollTop - top) > SETTLE_REACH_PX;
+    if (moved || performance.now() > this.#settleUntil) this.#settleView = null;
+    return this.#settleView;
+  }
+
+  #restore(view: ViewState): void {
+    const viewer = this.#viewer;
+    viewer.spreadMode = SPREAD_MODES[view.spread];
+    viewer.currentScaleValue = String(view.scale);
+    if (view.top !== null || view.left !== null) {
+      viewer.scrollPageIntoView({
+        pageNumber: view.page,
+        // An explicit PDF destination: left, top, and "keep the current zoom".
+        destArray: [null, { name: 'XYZ' }, view.left, view.top, null],
+        allowNegativeOffset: true,
+      });
+    } else if (view.page > 1) {
+      viewer.currentPageNumber = view.page;
+    }
+  }
+
+  /**
+   * Until every page is loaded, pdf.js lays pages out as if they all had the first page's size.
+   * In a document with mixed page sizes the restored position can therefore land a little off,
+   * so it is applied once more when the sizes are known, unless the user has moved meanwhile.
+   */
+  #reapplyWhenSizesKnown(view: ViewState): void {
+    if (view.page === 1 && view.top === null) return;
+    const generation = this.#generation;
+    const timeout = new Promise((resolve) => setTimeout(resolve, ALL_PAGES_TIMEOUT_MS));
+    void Promise.race([this.#viewer.pagesPromise as Promise<unknown>, timeout])
+      .catch(() => {})
+      .then(() => {
+        if (generation !== this.#generation || this.#userActed) return;
+        if (this.#viewer.hasEqualPageSizes) return;
+        this.#restore(view);
+        // The layout has just changed under the view: hold it through the redraw as well.
+        this.#hold(view);
+      });
+  }
+
+  // ---- page navigation ----
+
+  goToPage(page: number): void {
+    if (!this.#doc) return;
+    this.#acted();
+    const target = Math.min(this.#doc.numPages, Math.max(1, Math.round(page)));
+    this.#viewer.currentPageNumber = target;
+  }
+
+  nextPage(): void {
+    this.#acted();
+    this.#viewer.nextPage();
+  }
+
+  previousPage(): void {
+    this.#acted();
+    this.#viewer.previousPage();
+  }
+
+  // ---- zoom and layout ----
+
+  #zoom(): Zoom {
+    const value = this.#viewer.currentScaleValue;
+    if (isZoomPreset(value)) return value;
+    const factor = Number(value);
+    return Number.isFinite(factor) && factor > 0 ? factor : this.#viewer.currentScale;
+  }
+
+  setZoom(zoom: Zoom): void {
+    if (!this.#doc) return;
+    this.#acted();
+    this.#zoomCarry = 1;
+    this.#viewer.currentScaleValue = String(typeof zoom === 'number' ? clampZoom(zoom) : zoom);
+  }
+
+  /** One step in (1) or out (-1), keeping the top-left corner of the view in place. */
+  zoomStep(direction: 1 | -1): void {
+    if (!this.#doc) return;
+    this.setZoom(stepZoom(this.#viewer.currentScale, direction));
+  }
+
+  /**
+   * Scale by `factor` around a point given in client coordinates (wheel and pinch): the point
+   * under the pointer stays under the pointer.
+   */
+  zoomAt(factor: number, clientX: number, clientY: number): void {
+    if (!this.#doc) return;
+    this.#acted();
+    const current = this.#viewer.currentScale;
+    const { scale, carry } = accumulateZoom(current, this.#zoomCarry, factor);
+    this.#zoomCarry = carry;
+    if (scale === current) return;
+    // pdf.js measures the origin from the container's offset parent, not from the window.
+    const box = this.container.getBoundingClientRect();
+    const origin = [
+      clientX - box.left + this.container.offsetLeft,
+      clientY - box.top + this.container.offsetTop,
+    ];
+    this.#viewer.updateScale({
+      scaleFactor: scale / current,
+      origin,
+      drawingDelay: ZOOM_REDRAW_DELAY_MS,
+    });
+  }
+
+  setSpread(spread: Spread): void {
+    if (!this.#doc) return;
+    this.#acted();
+    this.#viewer.spreadMode = SPREAD_MODES[spread];
+  }
+
+  // ---- notifications ----
+
+  status(): ViewerStatus | null {
+    if (!this.#doc) return null;
+    const viewer = this.#viewer;
+    return {
+      page: viewer.currentPageNumber,
+      pageCount: this.#doc.numPages,
+      zoom: this.#zoom(),
+      zoomFactor: viewer.currentScale,
+      spread: spreadOf(viewer.spreadMode),
+    };
+  }
+
+  #emitStatus(): void {
+    const status = this.status();
+    if (status && !this.#pendingView) this.#callbacks.onStatus(status);
+  }
+
+  #emitView(): void {
+    if (this.#holding()) return; // still being held in place: not a position the user chose
+    const view = this.currentView();
+    if (view) this.#callbacks.onView(view);
+  }
+}

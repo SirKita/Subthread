@@ -296,5 +296,66 @@
   "optionsClearAll": {
     "message": "Clear all history",
     "description": "Button in the History section that starts the clear-everything confirmation."
+  },
+
+  "readerTitle": {
+    "message": "$1 PDF reader",
+    "description": "Browser tab title of the PDF reader page when no document is open. $1 is the product name (Subthread)."
+  },
+  "readerTitleDocument": {
+    "message": "$1 – $2",
+    "description": "Browser tab title of the PDF reader page with a document open. $1 is the file name, $2 is the product name (Subthread)."
+  },
+  "readerFileType": {
+    "message": "PDF documents",
+    "description": "Name of the file type shown in the browser's file picker when opening a PDF."
+  },
+  "readerOpenPdf": {
+    "message": "Open PDF",
+    "description": "Button that opens the file picker to choose a PDF. Also the tooltip of the toolbar's open button."
+  },
+  "readerDropHint": {
+    "message": "Drop a PDF here",
+    "description": "Large hint in the empty PDF reader: the user can drag a file onto the page."
+  },
+  "readerDropOverlay": {
+    "message": "Drop to open",
+    "description": "Shown over the whole reader page while the user drags a file above it."
+  },
+  "readerOpening": {
+    "message": "Opening…",
+    "description": "Short status shown while a PDF is being read and parsed."
+  },
+  "readerNoKeyHint": {
+    "message": "Side questions need an Anthropic API key.",
+    "description": "One-line hint in the empty PDF reader when no API key is stored. Followed by the link readerNoKeyLink."
+  },
+  "readerNoKeyLink": {
+    "message": "Add one in Settings",
+    "description": "Link after readerNoKeyHint that opens the extension's settings page."
+  },
+  "readerErrorInvalid": {
+    "message": "This file is not a PDF, or it is damaged.",
+    "description": "Error shown when a chosen file cannot be read as a PDF."
+  },
+  "readerErrorPassword": {
+    "message": "This PDF is password-protected. Protected files are not supported yet.",
+    "description": "Error shown when a chosen PDF needs a password."
+  },
+  "readerErrorMissing": {
+    "message": "This file has been moved, renamed or deleted.",
+    "description": "Error shown when a recent file can no longer be found where it was."
+  },
+  "readerErrorPermission": {
+    "message": "Access to this file was not granted.",
+    "description": "Error shown when the user declines the browser's prompt to let the reader read a recent file again."
+  },
+  "readerErrorUnknown": {
+    "message": "This PDF could not be opened.",
+    "description": "Generic error shown when opening a PDF fails for an unexpected reason."
+  },
+  "readerErrorDismiss": {
+    "message": "Dismiss",
+    "description": "Tooltip of the button that closes an error message in the reader."
   }
 }

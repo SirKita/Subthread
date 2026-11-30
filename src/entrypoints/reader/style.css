@@ -1,0 +1,244 @@
+/* PDF reader page. Colours follow the popover (src/ui/styles.css): same surface, text, border
+   and accent values, here as variables switched by the data-theme attribute on <html> (set
+   from the reader theme setting, not directly from the OS). */
+
+:root {
+  color-scheme: light;
+  --rd-bg: #f1f1f3;
+  --rd-surface: #ffffff;
+  --rd-text: #1a1a1a;
+  --rd-border: rgba(0, 0, 0, 0.14);
+  --rd-border-strong: rgba(0, 0, 0, 0.2);
+  --rd-line: rgba(0, 0, 0, 0.08);
+  --rd-hover: rgba(0, 0, 0, 0.06);
+  --rd-accent: #6d5bd8;
+  --rd-accent-soft: rgba(109, 91, 216, 0.12);
+  --rd-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  --rd-danger: #c0392b;
+  --rd-page-edge: rgba(0, 0, 0, 0.12);
+  --rd-selection: rgb(0 90 255 / 0.22);
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--rd-text);
+  background: var(--rd-bg);
+}
+
+#root,
+.rd-app {
+  height: 100%;
+}
+
+.rd-app {
+  display: flex;
+  flex-direction: column;
+}
+
+.rd-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.rd-button:hover:not(:disabled),
+.rd-button[aria-expanded='true'] {
+  opacity: 1;
+  background: var(--rd-hover);
+}
+
+.rd-button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.rd-icon {
+  display: block;
+  flex: none;
+}
+
+:is(.rd-button, .rd-primary, .rd-secondary, .rd-link, .rd-recent-open, .rd-menu-item):focus-visible,
+.rd-page-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--rd-accent) 60%, transparent);
+  outline-offset: 1px;
+}
+
+/* ---- stage: the document, or the empty state over it ---- */
+
+/* The stage is its own stacking context below the toolbar, so nothing in it can cover a
+   toolbar menu. */
+.rd-stage {
+  position: relative;
+  z-index: 0;
+  flex: 1;
+  min-height: 0;
+}
+
+/* pdf.js requires its container to be absolutely positioned. It is isolated as well: pdf.js
+   gives its layers and its loading indicator z-indexes of their own, and those must stay
+   below the reader's messages. */
+.rd-viewer {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  outline: none;
+  isolation: isolate;
+}
+
+.pdfViewer .page .canvasWrapper {
+  outline: 1px solid var(--rd-page-edge);
+}
+
+.pdfViewer .canvasWrapper .selection {
+  background: var(--rd-selection);
+}
+
+.rd-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  box-sizing: border-box;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 9vh 16px 32px;
+  overflow: auto;
+  background: var(--rd-bg);
+}
+
+.rd-empty-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(520px, 100%);
+}
+
+.rd-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 36px 24px;
+  background: var(--rd-surface);
+  border: 1.5px dashed var(--rd-border-strong);
+  border-radius: 12px;
+}
+
+.rd-drop-icon {
+  opacity: 0.45;
+  transform: scale(2);
+  margin: 8px 0 6px;
+}
+
+.rd-drop-hint {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.rd-primary {
+  padding: 7px 16px;
+  border: 1px solid #6d5bd8;
+  border-radius: 6px;
+  background: #6d5bd8;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rd-primary:hover {
+  background: #5f4dcb;
+}
+
+.rd-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--rd-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.rd-key-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 12.5px;
+  opacity: 0.85;
+}
+
+/* ---- messages over the stage ---- */
+
+.rd-error,
+.rd-opening {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  box-shadow: var(--rd-shadow);
+}
+
+.rd-error {
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(600px, calc(100% - 24px));
+  padding: 6px 6px 6px 14px;
+  border-left: 3px solid var(--rd-danger);
+  border-radius: 8px;
+}
+
+.rd-opening {
+  z-index: 4;
+  padding: 5px 14px;
+  border-radius: 999px;
+  opacity: 0.95;
+  user-select: none;
+}
+
+.rd-drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--rd-accent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--rd-bg) 86%, var(--rd-accent));
+  font-size: 16px;
+  font-weight: 600;
+  pointer-events: none;
+}

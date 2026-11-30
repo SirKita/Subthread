@@ -30,7 +30,8 @@ const DASHBOARD_ONLY = new Set(['icon/store-128.png', 'icon/promo-440x280.png', 
 // pdf.js reads these at runtime from the extension's own origin (never a CDN): character maps,
 // the 14 standard fonts, the wasm image decoders with their JavaScript fallbacks, the CMYK ICC
 // profile, and every license file that travels with them. The QuickJS sandbox (PDF scripting)
-// is left out: the reader never runs document JavaScript.
+// is left out: the reader never runs document JavaScript. From web/images only the icons of
+// note and attachment annotations are needed; the rest belongs to pdf.js's own toolbar.
 const PDFJS_DIR = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
 const PDFJS_ASSET_DIRS = ['cmaps', 'standard_fonts', 'wasm', 'iccs'];
 const pdfjsAssets = (): Array<{ absoluteSrc: string; relativeDest: string }> => [
@@ -43,6 +44,12 @@ const pdfjsAssets = (): Array<{ absoluteSrc: string; relativeDest: string }> => 
         relativeDest: `pdfjs/${dir}/${name}`,
       })),
   ),
+  ...readdirSync(join(PDFJS_DIR, 'web', 'images'))
+    .filter((name) => name.startsWith('annotation-'))
+    .map((name) => ({
+      absoluteSrc: join(PDFJS_DIR, 'web', 'images', name),
+      relativeDest: `pdfjs/images/${name}`,
+    })),
 ];
 
 export default defineConfig({

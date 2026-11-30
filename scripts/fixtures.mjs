@@ -1,0 +1,282 @@
+// Generates the PDF fixtures used by the reader tests. Everything is written by this script
+// from scratch (no third-party documents), and the output is deterministic: running it again
+// produces the same bytes.
+//
+//   node scripts/fixtures.mjs                    rewrite tests/fixtures/*.pdf
+//   node scripts/fixtures.mjs --pages 600 <out>  write a large text PDF outside the repo
+//                                                (for the real-Chrome checks)
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
+
+const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'fixtures');
+
+const A4 = [595, 842];
+const LETTER_LANDSCAPE = [792, 612];
+const A5 = [420, 595];
+
+// ---- deterministic filler text ----
+
+const WORDS =
+  'reader page margin thread context answer phrase highlight document question selection window ' +
+  'scroll zoom layout theme history toolbar popover follow model token budget source search';
+
+function lcg(seed) {
+  let state = seed >>> 0;
+  return () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+}
+
+function fillerLines(page, count) {
+  const next = lcg(page * 7919 + 17);
+  const words = WORDS.split(' ');
+  const lines = [];
+  for (let i = 0; i < count; i++) {
+    const line = [];
+    const length = 9 + Math.floor(next() * 4);
+    for (let w = 0; w < length; w++) line.push(words[Math.floor(next() * words.length)]);
+    lines.push(line.join(' '));
+  }
+  return lines;
+}
+
+// ---- RC4 and the PDF standard security handler (revision 2, 40-bit) ----
+
+function rc4(key, data) {
+  const s = Uint8Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 0, j = 0; i < 256; i++) {
+    j = (j + s[i] + key[i % key.length]) & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+  }
+  const out = Buffer.alloc(data.length);
+  for (let n = 0, i = 0, j = 0; n < data.length; n++) {
+    i = (i + 1) & 255;
+    j = (j + s[i]) & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+    out[n] = data[n] ^ s[(s[i] + s[j]) & 255];
+  }
+  return out;
+}
+
+const md5 = (...parts) => createHash('md5').update(Buffer.concat(parts)).digest();
+
+const PASSWORD_PADDING = Buffer.from(
+  '28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a',
+  'hex',
+);
+
+const padPassword = (password) =>
+  Buffer.concat([Buffer.from(password, 'latin1'), PASSWORD_PADDING]).subarray(0, 32);
+
+function encryption(userPassword, ownerPassword, fileId) {
+  const permissions = -44; // print and copy allowed; irrelevant for the tests
+  const ownerKey = md5(padPassword(ownerPassword)).subarray(0, 5);
+  const o = rc4(ownerKey, padPassword(userPassword));
+  const p = Buffer.alloc(4);
+  p.writeInt32LE(permissions);
+  const key = md5(padPassword(userPassword), o, p, fileId).subarray(0, 5);
+  const u = rc4(key, PASSWORD_PADDING);
+  return {
+    dict: `<< /Filter /Standard /V 1 /R 2 /O <${o.toString('hex')}> /U <${u.toString('hex')}> /P ${permissions} >>`,
+    /** Encrypt the bytes of a string or stream that belongs to object `num`. */
+    encrypt(num, data) {
+      const objectKey = md5(
+        key,
+        Buffer.from([num & 255, (num >> 8) & 255, (num >> 16) & 255, 0, 0]),
+      );
+      return rc4(objectKey.subarray(0, 10), data);
+    },
+  };
+}
+
+// ---- a minimal PDF writer ----
+
+const pdfString = (text) => `(${text.replace(/[\\()]/g, (c) => `\\${c}`)})`;
+
+/**
+ * pages: [{ size: [w, h], lines: string[], links?: [{ rect, page? , uri? }] }]
+ * options: { title, userPassword? }
+ */
+function buildPdf(pages, options) {
+  const fileId = md5(Buffer.from(`subthread fixture: ${options.title}`));
+  const crypt =
+    options.userPassword === undefined
+      ? null
+      : encryption(options.userPassword, 'subthread-owner', fileId);
+
+  // Object numbers are fixed up front so pages can refer to each other.
+  const CATALOG = 1;
+  const PAGES = 2;
+  const FONT = 3;
+  const INFO = 4;
+  const ENCRYPT = crypt ? 5 : 0;
+  let next = crypt ? 6 : 5;
+  const layout = pages.map((page) => {
+    const pageNum = next++;
+    const contentNum = next++;
+    const linkNums = (page.links ?? []).map(() => next++);
+    return { pageNum, contentNum, linkNums };
+  });
+  const objectCount = next - 1;
+
+  const bodies = new Map();
+  const text = (num, value) => {
+    if (!crypt) return pdfString(value);
+    return `<${crypt.encrypt(num, Buffer.from(value, 'latin1')).toString('hex')}>`;
+  };
+  const set = (num, body) =>
+    bodies.set(num, Buffer.isBuffer(body) ? body : Buffer.from(body, 'latin1'));
+
+  set(CATALOG, `<< /Type /Catalog /Pages ${PAGES} 0 R >>`);
+  set(
+    PAGES,
+    `<< /Type /Pages /Count ${pages.length} /Kids [${layout.map((l) => `${l.pageNum} 0 R`).join(' ')}] >>`,
+  );
+  // One of the 14 standard fonts, not embedded: the reader must supply it from its own bundle.
+  set(FONT, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  set(
+    INFO,
+    `<< /Title ${text(INFO, options.title)} /Producer ${text(INFO, 'Subthread fixtures')} >>`,
+  );
+  if (crypt) set(ENCRYPT, crypt.dict);
+
+  pages.forEach((page, index) => {
+    const { pageNum, contentNum, linkNums } = layout[index];
+    const [width, height] = page.size;
+    const top = height - 72;
+    const content = [
+      'BT',
+      '/F1 16 Tf',
+      `72 ${top} Td`,
+      `${pdfString(page.lines[0])} Tj`,
+      '/F1 11 Tf',
+      '0 -28 Td',
+      '15 TL',
+      ...page.lines.slice(1).map((line) => `${pdfString(line)} Tj T*`),
+      'ET',
+    ].join('\n');
+    let data = deflateSync(Buffer.from(content, 'latin1'), { level: 9 });
+    if (crypt) data = crypt.encrypt(contentNum, data);
+    set(
+      contentNum,
+      Buffer.concat([
+        Buffer.from(`<< /Length ${data.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+        data,
+        Buffer.from('\nendstream', 'latin1'),
+      ]),
+    );
+
+    (page.links ?? []).forEach((link, i) => {
+      const num = linkNums[i];
+      const target =
+        link.uri !== undefined
+          ? `/A << /S /URI /URI ${text(num, link.uri)} >>`
+          : `/Dest [${layout[link.page - 1].pageNum} 0 R /XYZ 72 ${pages[link.page - 1].size[1] - 60} null]`;
+      set(
+        num,
+        `<< /Type /Annot /Subtype /Link /Rect [${link.rect.join(' ')}] /Border [0 0 0] ${target} >>`,
+      );
+    });
+
+    const annots = linkNums.length ? ` /Annots [${linkNums.map((n) => `${n} 0 R`).join(' ')}]` : '';
+    set(
+      pageNum,
+      `<< /Type /Page /Parent ${PAGES} 0 R /MediaBox [0 0 ${width} ${height}] ` +
+        `/Resources << /Font << /F1 ${FONT} 0 R >> >> /Contents ${contentNum} 0 R${annots} >>`,
+    );
+  });
+
+  // ---- serialize with a classic cross-reference table ----
+  const chunks = [Buffer.from('%PDF-1.4\n%\xe2\xe3\xcf\xd3\n', 'latin1')];
+  let offset = chunks[0].length;
+  const offsets = [];
+  for (let num = 1; num <= objectCount; num++) {
+    const chunk = Buffer.concat([
+      Buffer.from(`${num} 0 obj\n`, 'latin1'),
+      bodies.get(num),
+      Buffer.from('\nendobj\n', 'latin1'),
+    ]);
+    offsets[num] = offset;
+    offset += chunk.length;
+    chunks.push(chunk);
+  }
+  const xref = [`xref\n0 ${objectCount + 1}\n`, '0000000000 65535 f \n'];
+  for (let num = 1; num <= objectCount; num++) {
+    xref.push(`${String(offsets[num]).padStart(10, '0')} 00000 n \n`);
+  }
+  const id = fileId.toString('hex');
+  const trailer =
+    `trailer\n<< /Size ${objectCount + 1} /Root ${CATALOG} 0 R /Info ${INFO} 0 R` +
+    (crypt ? ` /Encrypt ${ENCRYPT} 0 R` : '') +
+    ` /ID [<${id}> <${id}>] >>\nstartxref\n${offset}\n%%EOF\n`;
+  chunks.push(Buffer.from(xref.join('') + trailer, 'latin1'));
+  return Buffer.concat(chunks);
+}
+
+function textPages(count, sizeOf = () => A4) {
+  return Array.from({ length: count }, (_, i) => {
+    const page = i + 1;
+    const size = sizeOf(page);
+    const lineCount = Math.max(8, Math.floor((size[1] - 190) / 15));
+    return { size, lines: [`Page ${page} of ${count}`, ...fillerLines(page, lineCount)] };
+  });
+}
+
+// ---- the fixtures ----
+
+function writeFixtures() {
+  mkdirSync(FIXTURES_DIR, { recursive: true });
+  const write = (name, bytes) => {
+    writeFileSync(join(FIXTURES_DIR, name), bytes);
+    console.log(`${name}  ${bytes.length} bytes`);
+  };
+
+  // Three pages of selectable text; page 1 links to page 3 and to an external site.
+  const text = textPages(3);
+  text[0].lines.splice(1, 0, 'Go to page 3', 'Open example.com');
+  text[0].links = [
+    { rect: [70, 738, 170, 752], page: 3 },
+    { rect: [70, 723, 200, 737], uri: 'https://example.com/' },
+  ];
+  write('text.pdf', buildPdf(text, { title: 'Subthread text fixture' }));
+
+  // Pages of different sizes and orientations: restoring a position must survive them.
+  const sizes = [A4, LETTER_LANDSCAPE, A5, A4, LETTER_LANDSCAPE, A5, A4, A5];
+  write(
+    'mixed-sizes.pdf',
+    buildPdf(
+      textPages(sizes.length, (page) => sizes[page - 1]),
+      { title: 'Subthread mixed page sizes fixture' },
+    ),
+  );
+
+  // Opens only with the user password "subthread": the reader must say "not supported yet".
+  write(
+    'protected.pdf',
+    buildPdf(textPages(1), { title: 'Subthread protected fixture', userPassword: 'subthread' }),
+  );
+
+  // Carries the .pdf extension but is not a PDF.
+  write('not-a-pdf.pdf', Buffer.from('This file has a .pdf extension but is plain text.\n'));
+
+  // A real PDF cut off in the middle of its first content stream, cross-reference table gone.
+  const whole = buildPdf(textPages(2), { title: 'Subthread truncated fixture' });
+  write('truncated.pdf', whole.subarray(0, 420));
+}
+
+const args = process.argv.slice(2);
+if (args[0] === '--pages') {
+  const count = Number(args[1]);
+  const out = args[2];
+  if (!Number.isInteger(count) || count < 1 || !out) {
+    console.error('usage: node scripts/fixtures.mjs --pages <count> <out.pdf>');
+    process.exit(1);
+  }
+  const bytes = buildPdf(textPages(count), { title: `Subthread ${count} page fixture` });
+  writeFileSync(out, bytes);
+  console.log(`${out}  ${count} pages  ${bytes.length} bytes`);
+} else {
+  writeFixtures();
+}
