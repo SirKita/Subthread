@@ -3,7 +3,9 @@ import {
   MAX_IMAGES,
   planContext,
   TOKEN_CEILING,
-  wholeDocumentFits,
+  contextBudget,
+  nearestFirst,
+  pageDistance,
   type PageFacts,
   type PlannedPage,
 } from './context-plan';
@@ -92,12 +94,9 @@ describe('planContext: at most 20 images, nearest pages first', () => {
     const omitted = plan.pages.filter((p) => p.omitted).map((p) => p.page);
 
     expect(plan.imageCount).toBe(20);
-    // Distances 0..9 on both sides is 19 pages (6..24); the 20th is the nearer-first tie at
-    // distance 10, which goes to the earlier page.
-    expect(sent).toEqual([
-      5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-    ]);
-    expect(omitted).toEqual([1, 2, 3, 4, 25, 26, 27, 28, 29, 30]);
+    // A page after the current one counts twice as far: 13 before and 6 after make the 20.
+    expect(sent).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+    expect(omitted).toEqual([1, 22, 23, 24, 25, 26, 27, 28, 29, 30]);
     // Omitted pages stay in the plan, so the model is told they exist.
     expect(numbers(plan.pages)).toHaveLength(30);
     expect(of(plan.pages, 30)).toEqual({
@@ -153,22 +152,21 @@ describe('planContext: the token ceiling', () => {
     expect(plan.estimatedTokens).toBeLessThanOrEqual(TOKEN_CEILING);
     expect(plan.estimatedTokens).toBe(8 * 10_000 + IMAGE);
     expect(plan.droppedForCeiling).toBe(12);
-    // Farthest first: pages 1..7 (distance 13..7) go before anything after the current page;
-    // from distance 6 on, both sides shrink, the later page first on a tie.
-    expect(numbers(plan.pages)).toEqual([10, 11, 12, 13, 14, 15, 16, 17]);
+    // Farthest first, a page after counting twice: what stays is five before and two after.
+    expect(numbers(plan.pages)).toEqual([9, 10, 11, 12, 13, 14, 15, 16]);
   });
 
-  it('drops in exact order of distance, the later page first on a tie', () => {
+  it('drops in exact order of distance, a page after counting twice, the later first on a tie', () => {
     const order: number[][] = [];
     for (let ceiling = 7 * 1000 + IMAGE; ceiling >= IMAGE + 1000; ceiling -= 1000) {
       order.push(numbers(planContext(4, pages(1, 7, 1000), { ceiling }).pages));
     }
     expect(order).toEqual([
       [1, 2, 3, 4, 5, 6, 7],
-      [1, 2, 3, 4, 5, 6], // 1 and 7 are both 3 away: the later page goes
-      [2, 3, 4, 5, 6],
+      [1, 2, 3, 4, 5, 6], // 7 counts as 6 away
+      [1, 2, 3, 4, 5], // 6 counts as 4 away, page 1 is only 3 away
       [2, 3, 4, 5],
-      [3, 4, 5],
+      [2, 3, 4], // 2 and 5 both count as 2 away: the later page goes
       [3, 4],
       [4],
     ]);
@@ -186,7 +184,7 @@ describe('planContext: the token ceiling', () => {
     expect(numbers(planContext(6, pages(1, 6, 40_000)).pages)).toEqual([5, 6]);
   });
 
-  it('counts the base (highlight and question) against the ceiling', () => {
+  it('counts the base (the selection) against the ceiling', () => {
     const without = planContext(3, pages(1, 5, 1000), { ceiling: 5 * 1000 + IMAGE });
     const withBase = planContext(3, pages(1, 5, 1000), {
       ceiling: 5 * 1000 + IMAGE,
@@ -199,7 +197,8 @@ describe('planContext: the token ceiling', () => {
   it('counts scanned pages by their image tokens', () => {
     // Four scanned neighbours at 2,240 each plus the current page image.
     const plan = planContext(3, pages(1, 5, 0, [1, 2, 4, 5]), { ceiling: 3 * IMAGE + 500 });
-    expect(numbers(plan.pages)).toEqual([2, 3, 4]);
+    // Dropped: 5 (counts as 4 away), then 4, which ties with 1 and is the later page.
+    expect(numbers(plan.pages)).toEqual([1, 2, 3]);
     expect(plan.imageCount).toBe(3);
   });
 
@@ -213,42 +212,84 @@ describe('planContext: the token ceiling', () => {
   });
 });
 
-describe('wholeDocumentFits', () => {
-  it('allows a document whose full text and images fit', () => {
-    expect(wholeDocumentFits(14, pages(1, 68, 1000))).toBe(true); // 68,000 + one image
-    expect(wholeDocumentFits(3, pages(1, 10, 500, [5, 6]))).toBe(true);
+describe('pageDistance and nearestFirst', () => {
+  it('a page after the current one counts as twice as far as a page before it', () => {
+    expect([10, 9, 8, 7].map((page) => pageDistance(10, page))).toEqual([0, 1, 2, 3]);
+    expect([11, 12, 13].map((page) => pageDistance(10, page))).toEqual([2, 4, 6]);
   });
 
-  it('refuses a document whose text passes the ceiling', () => {
-    expect(wholeDocumentFits(14, pages(1, 120, 800))).toBe(false); // 96,000
-    expect(wholeDocumentFits(14, pages(1, 109, 800))).toBe(true); // 87,200 + 2,240
-    expect(wholeDocumentFits(14, pages(1, 110, 800))).toBe(false); // 88,000 + 2,240 = 90,240
+  it('orders pages outward, two before for each one after, the earlier first on a tie', () => {
+    expect(nearestFirst(10, 1, 20).slice(0, 10)).toEqual([10, 9, 8, 11, 7, 6, 12, 5, 4, 13]);
   });
 
-  it('refuses a document that needs more than 20 images', () => {
-    const scanned = (count: number) => Array.from({ length: count }, (_, i) => i + 2);
-    // The current page (1, with text) is one image; 19 scanned pages make 20: allowed.
-    expect(wholeDocumentFits(1, pages(1, 30, 100, scanned(19)))).toBe(true);
-    expect(wholeDocumentFits(1, pages(1, 30, 100, scanned(20)))).toBe(false);
+  it('goes on with the side that is left at an edge of the document', () => {
+    expect(nearestFirst(2, 1, 6)).toEqual([2, 1, 3, 4, 5, 6]);
+    expect(nearestFirst(6, 1, 6)).toEqual([6, 5, 4, 3, 2, 1]);
   });
 
-  it('counts a scanned current page once', () => {
-    const scanned = Array.from({ length: 20 }, (_, i) => i + 1); // pages 1..20 all scanned
-    expect(wholeDocumentFits(5, pages(1, 20, 0, scanned), { ceiling: 1_000_000 })).toBe(true);
-    expect(wholeDocumentFits(5, pages(1, 21, 0, [...scanned, 21]), { ceiling: 1_000_000 })).toBe(
-      false,
-    );
+  it('every leading part of the order is one unbroken range around the current page', () => {
+    const order = nearestFirst(14, 1, 40);
+    for (let count = 1; count <= order.length; count++) {
+      const taken = order.slice(0, count).sort((a, b) => a - b);
+      expect(taken.at(-1)! - taken[0]! + 1).toBe(count);
+      expect(taken).toContain(14);
+    }
   });
 
-  it('includes image tokens and the base in the total', () => {
-    const tight = { ceiling: 10 * 1000 + IMAGE };
-    expect(wholeDocumentFits(1, pages(1, 10, 1000), tight)).toBe(true);
-    expect(wholeDocumentFits(1, pages(1, 10, 1000), { ...tight, baseTokens: 1 })).toBe(false);
+  it('the ceiling drops pages in exactly the reverse of that order', () => {
+    const order = nearestFirst(8, 1, 15);
+    for (let keep = 15; keep >= 1; keep--) {
+      const plan = planContext(8, pages(1, 15, 1000), { ceiling: keep * 1000 + IMAGE });
+      expect(numbers(plan.pages)).toEqual(order.slice(0, keep).sort((a, b) => a - b));
+    }
+  });
+});
+
+describe('contextBudget: taking pages while they fit', () => {
+  it('takes pages until the ceiling would be passed, and counts nothing for a refusal', () => {
+    const budget = contextBudget(3, { ceiling: 2 * 1000 + IMAGE });
+    const [p1, p2, p3] = pages(1, 3, 1000);
+    expect(budget.take(p3!)).toBe(true); // the current page: text and image
+    expect(budget.take(p2!)).toBe(true);
+    expect(budget.take(p1!)).toBe(false);
+    expect(budget.tokens).toBe(2 * 1000 + IMAGE);
+    expect(budget.images).toBe(1);
   });
 
-  it('a prefix that does not fit settles the answer for the whole document', () => {
-    const all = pages(1, 500, 800);
-    expect(wholeDocumentFits(14, all.slice(0, 120))).toBe(false);
-    expect(wholeDocumentFits(14, all)).toBe(false);
+  it('counts the base and the image limit', () => {
+    const scanned = pages(1, 5, 0, [1, 2, 3, 4, 5]);
+    const budget = contextBudget(3, { baseTokens: 500, maxImages: 3, ceiling: 1_000_000 });
+    expect(scanned.slice(2).map((facts) => budget.take(facts))).toEqual([true, true, true]);
+    expect(budget.take(scanned[1]!)).toBe(false); // a fourth image
+    expect(budget.images).toBe(3);
+    expect(budget.tokens).toBe(500 + 3 * IMAGE);
+  });
+
+  it('a text page costs its text only, a scanned page its image only', () => {
+    const budget = contextBudget(1, { ceiling: 1_000_000 });
+    const [current, text, scan] = pages(1, 3, 700, [3]);
+    budget.take(current!);
+    budget.take(text!);
+    budget.take(scan!);
+    expect(budget.tokens).toBe(700 + IMAGE + 700 + IMAGE);
+    expect(budget.images).toBe(2);
+  });
+
+  it('always takes the current page, even when it alone is over the ceiling', () => {
+    const budget = contextBudget(1, { ceiling: 100 });
+    expect(budget.take(pages(1, 1, 5000)[0]!)).toBe(true);
+    expect(budget.take(pages(2, 2, 1)[0]!)).toBe(false);
+  });
+
+  it('what it takes in nearestFirst order is what planContext keeps', () => {
+    const facts = pages(1, 30, 3000);
+    const limits = { ceiling: 40_000 };
+    const budget = contextBudget(12, limits);
+    const taken: number[] = [];
+    for (const page of nearestFirst(12, 1, 30)) {
+      if (!budget.take(facts[page - 1]!)) break;
+      taken.push(page);
+    }
+    expect(taken.sort((a, b) => a - b)).toEqual(numbers(planContext(12, facts, limits).pages));
   });
 });

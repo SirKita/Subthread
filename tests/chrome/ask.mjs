@@ -29,17 +29,10 @@ const UI = `document.querySelector('subthread-ui')`;
 const SHADOW = `${UI}.shadowRoot`;
 const COLOURS = resolve(dirname(fileURLToPath(import.meta.url)), 'claude-colours.json');
 
-// The document prompts, verbatim from the Phase 8a brief, with web search on.
-const FRAME =
-  'You are a helper for quick side questions, built into a PDF reader. The user is reading a document and has highlighted a passage in it; they want a quick side answer without leaving the page.';
-const STYLE =
-  'Write plain prose only: no headers, no bullet points, no markdown, no LaTeX, no preamble, and do not restate the passage or refer to it as "the highlighted passage"; just answer directly.';
-const GROUNDING =
-  'Use the document pages you are given to interpret the passage and the question. If they do not settle the meaning, answer from your own knowledge: do not hedge, and do not tell the user to verify something you already know. Use web search only when the answer depends on current, recent, or verifiable specifics (news, prices, versions, named people or organizations, dates, or claims you would otherwise be guessing at). When you search, keep the answer as short as before and cite sources.';
-const EXPLAIN_SYSTEM = `${FRAME} Explain the highlighted passage as it is used in this document, in 2–3 plain sentences. If it is a term, define it as it is used here. If it is a claim, say what it means and why it matters here. ${STYLE} ${GROUNDING} Answer in the language of the document.`;
-const ASK_SYSTEM = `${FRAME} Answer the user's question about the highlighted passage. Be concise: at most 5 sentences, unless the question clearly needs more. ${STYLE} ${GROUNDING} Answer in the language of the user's question.`;
+// The one document prompt, verbatim from the Phase 8b brief, with web search on.
+const SYSTEM =
+  'You are a helper for quick side questions, built into a PDF reader. The user is reading a document and has highlighted a passage or selected a region of a page; they want a quick side answer without leaving the page. When they ask for an explanation, explain the passage or region as it is used in this document, in 2–3 plain sentences. If it is a term, define it as it is used here. If it is a claim, say what it means and why it matters here. If it is a figure, table or equation, say what it shows and how to read it. When they ask a question, answer it concisely: at most 5 sentences, unless the question clearly needs more. Write plain prose only: no headers, no bullet points, no markdown, no LaTeX, no preamble, and do not restate the passage or refer to it as "the highlighted passage"; just answer directly. Use the document pages you are given to interpret the selection and the question. If they do not settle the meaning, answer from your own knowledge: do not hedge, and do not tell the user to verify something you already know. Use web search only when the answer depends on current, recent, or verifiable specifics (news, prices, versions, named people or organizations, dates, or claims you would otherwise be guessing at). When you search, keep the answer as short as before and cite sources. Answer in the language of the user\'s question. When there is no question, answer in the language of the document.';
 const EXPLAIN_INSTRUCTION = 'Explain the highlight as used in this document.';
-const FALLBACK_NOTICE = 'Document too large for whole-document context. Used 20 pages.';
 
 const ANSWER = ['A first side answer ', 'about the page.'];
 const FOLLOW_UP = ['A follow-up ', 'answer.'];
@@ -62,17 +55,28 @@ function answerEvents(pieces, usage) {
 
 const normalize = (text) => text.replace(/\s+/g, ' ').trim();
 const pageTags = (text) => [...text.matchAll(/<page number="(\d+)"/g)].map((m) => Number(m[1]));
-/** The blocks of a request's first message, in a form that is easy to assert on. */
+/**
+ * The blocks of a request's first message, in a form that is easy to assert on. The message is
+ * the document part (labelled page images, then the document block, which carries the first
+ * cache breakpoint) followed by the selection part (which ends with the second).
+ */
 function firstMessage(body) {
   const content = body.messages[0].content;
-  const images = content.filter((block) => block.type === 'image');
+  const documentAt = content.findIndex((block) => block.cache_control);
+  const stable = content.slice(0, documentAt + 1);
   const last = content.at(-1);
   return {
     content,
-    images,
-    labels: content.slice(0, -1).filter((block) => block.type === 'text'),
+    /** Everything up to and including the document block. */
+    stable,
+    /** The page images (not a region's crop). */
+    images: stable.filter((block) => block.type === 'image'),
     kinds: content.map((block) => block.type),
-    text: last.text,
+    /** The text of the document block. */
+    text: content[documentAt].text,
+    /** The text of the last block: the selection and what is asked. */
+    selection: last.text,
+    breakpoints: content.flatMap((block, index) => (block.cache_control ? [index] : [])),
     last,
   };
 }
@@ -226,7 +230,7 @@ export async function run() {
     };
     const pageTexts = () =>
       reader.evaluate(
-        `new Promise((resolve, reject) => { const open = indexedDB.open('subthread-reader'); open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; const get = db.transaction('pageText').objectStore('pageText').getAll(); get.onsuccess = () => { db.close(); resolve(get.result.map((r) => ({ page: r.page, hasText: r.hasText, chars: r.text.length }))); }; }; })`,
+        `new Promise((resolve, reject) => { const open = indexedDB.open('subthread-reader'); open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; const get = db.transaction('pageText').objectStore('pageText').getAll(); get.onsuccess = () => { db.close(); resolve(get.result.map((r) => ({ docId: r.docId, page: r.page, hasText: r.hasText, chars: r.text.length }))); }; }; })`,
       );
     const tabs = async (path) =>
       (await chrome.send('Target.getTargets')).targetInfos.filter(
@@ -307,7 +311,10 @@ export async function run() {
       expect(!waiting.toolbar, 'the toolbar is gone once the popover is open');
       expect(answer === ANSWER.join(''), 'the streamed pieces form the answer: ' + answer);
       expect(!header.includes('History'), 'no History button in the reader: ' + header);
-      expect(header.includes('Close') && header.includes('Settings'), 'Settings and Close stay');
+      expect(
+        JSON.stringify(header) === '["Settings","Close"]',
+        'no PDF reader button in the reader, Settings and Close stay: ' + header,
+      );
       expect(
         firstHighlight.startsWith(headerText.replace(/…$/, '').trim().slice(0, 20)),
         'the header shows the highlight',
@@ -340,8 +347,8 @@ export async function run() {
         );
         expect(body.messages.length === 1 && body.messages[0].role === 'user', 'one user message');
         expect(
-          JSON.stringify(message.kinds) === '["text","image","text"]',
-          'label, image, document: ' + message.kinds,
+          JSON.stringify(message.kinds) === '["text","image","text","text"]',
+          'label, image, document, selection: ' + message.kinds,
         );
         expect(
           message.content[0].text === 'Page 1 (the page the user is reading):',
@@ -371,18 +378,20 @@ export async function run() {
           'each page tag holds that page text',
         );
         expect(!text.includes('[Only page'), 'no range line when every page is included');
+        expect(text.endsWith('</page>\n</document>'), 'the document block ends with the document');
         expect(
-          text.endsWith(
-            `</page>\n</document>\n\n<highlight page="1">${firstHighlight}</highlight>\n\n${EXPLAIN_INSTRUCTION}`,
-          ),
-          'document, then the highlight with its page, then the instruction: ' + text.slice(-140),
+          message.selection ===
+            `<highlight page="1">${firstHighlight}</highlight>\n\n${EXPLAIN_INSTRUCTION}`,
+          'the last block is the highlight with its page, then the instruction: ' +
+            message.selection.slice(-140),
         );
         expect(
-          JSON.stringify(message.last.cache_control) === '{"type":"ephemeral"}' &&
-            JSON.stringify(body).split('cache_control').length === 2,
-          'one cache breakpoint, on the last block of the first message',
+          JSON.stringify(message.breakpoints) === '[2,3]' &&
+            JSON.stringify(message.last.cache_control) === '{"type":"ephemeral"}' &&
+            JSON.stringify(body).split('cache_control').length === 3,
+          'two cache breakpoints: the document block and the last block: ' + message.breakpoints,
         );
-        expect(body.system === EXPLAIN_SYSTEM, 'the document Explain prompt, verbatim');
+        expect(body.system === SYSTEM, 'the one document prompt, verbatim');
         expect(
           JSON.stringify(body.tools) ===
             '[{"type":"web_search_20250305","name":"web_search","max_uses":3}]',
@@ -431,7 +440,10 @@ export async function run() {
             three.messages[4].content === 'And in one word',
           'the second follow-up extends the thread',
         );
-        expect(two.system === ASK_SYSTEM, 'a follow-up after Explain uses the Ask prompt');
+        expect(
+          one.system === SYSTEM && two.system === SYSTEM,
+          'a follow-up after an Explain uses the same system prompt',
+        );
         expect(
           three.system === two.system && same(three.tools, two.tools),
           'tools and system stay the same between follow-ups, so the cached prefix is read',
@@ -632,17 +644,80 @@ export async function run() {
       await answered(1);
       const body = calls.at(-1).body;
       const message = firstMessage(body);
-      expect(body.system === ASK_SYSTEM, 'the document Ask prompt, verbatim');
+      expect(body.system === SYSTEM, 'the same document prompt for Ask');
       expect(
-        message.text.endsWith(
+        message.selection ===
           `<highlight page="1">${selection.highlight}</highlight>\n\nWhat is this line about`,
-        ),
-        'the question takes the place of the Explain instruction: ' + message.text.slice(-120),
+        'the question takes the place of the Explain instruction: ' + message.selection.slice(-120),
+      );
+      const before = firstMessage(first.body);
+      expect(
+        JSON.stringify(message.stable) === JSON.stringify(before.stable) &&
+          message.selection !== before.selection,
+        'a second question on the same page: byte-identical through the document block',
       );
       expect(message.content[0].text === 'Page 1 (the page the user is reading):', 'page label');
       expect((await uiText('.st-q'))[0] === 'What is this line about', 'the question is shown');
       return { requests: calls.length };
     });
+
+    await check(
+      'the selection stays tinted from the toolbar on, and the tint goes when the popover closes unsaved',
+      async () => {
+        await tidy();
+        const tints = () =>
+          reader.evaluate(`[...document.querySelectorAll('.rd-marks .rd-mark-tint')].map((e) => {
+            const b = e.getBoundingClientRect();
+            const style = getComputedStyle(e);
+            return { pending: e.dataset.pending === 'true', page: Number(e.closest('.page').dataset.pageNumber), x: b.left, y: b.top, w: b.width, h: b.height, colour: style.backgroundColor, events: getComputedStyle(e.parentElement).pointerEvents };
+          })`);
+        const before = await tints();
+        const selection = await select(4);
+        const atToolbar = await tints();
+        await clickIn('.st-toolbar button', 'Ask');
+        await inputFocused();
+        const nativeSelection = await reader.evaluate(`getSelection().toString().length`);
+        const atPopover = await tints();
+        await reader.key('=', { code: 'Equal', keyCode: 187, modifiers: CTRL });
+        await sleep(700);
+        const zoomed = await tints();
+        await reader.key('0', { code: 'Digit0', keyCode: 48, modifiers: CTRL });
+        await sleep(500);
+        // Focus is in the popover, so the zoom keys are not the reader's: nothing moved.
+        await reader.key('Escape', { code: 'Escape', keyCode: 27 });
+        await reader.waitFor(`!${shown('.st-popover')}`, {
+          label: 'popover closed',
+          timeout: 5000,
+        });
+        await sleep(200);
+        const after = await tints();
+        expect(before.length === 0, 'no tint before anything is selected');
+        expect(
+          atToolbar.length === 1 && atToolbar[0].pending && atToolbar[0].page === 1,
+          'one pending tint on the page once the toolbar shows: ' + JSON.stringify(atToolbar),
+        );
+        const tint = atToolbar[0];
+        const width = selection.rect.right - selection.rect.x;
+        expect(
+          near(tint.x, selection.rect.x, 3) &&
+            near(tint.y, selection.rect.y, 3) &&
+            near(tint.w, width, 4),
+          `the tint lies on the selected line: ${JSON.stringify(tint)} against ${JSON.stringify(selection.rect)}`,
+        );
+        expect(tint.events === 'none', 'the overlay takes no pointer events');
+        expect(
+          /rgba?\(/.test(tint.colour) && tint.colour !== 'rgba(0, 0, 0, 0)',
+          'it has a colour',
+        );
+        expect(
+          atPopover.length === 1 && near(atPopover[0].y, tint.y, 1),
+          'the tint stays when focus moves to the popover',
+        );
+        expect(zoomed.length === 1, 'and through key presses in the popover');
+        expect(after.length === 0, 'closing the popover without an answer removes it');
+        return { tint, nativeSelectionCharsWhilePopoverOpen: nativeSelection };
+      },
+    );
 
     await check('scrolling or zooming removes the toolbar', async () => {
       await tidy();
@@ -766,8 +841,8 @@ export async function run() {
         const message = firstMessage(body);
         const scan = await decode(message.images[1]);
         expect(
-          JSON.stringify(message.kinds) === '["text","image","text","image","text"]',
-          'two labelled images, then the document: ' + message.kinds,
+          JSON.stringify(message.kinds) === '["text","image","text","image","text","text"]',
+          'two labelled images, the document, the selection: ' + message.kinds,
         );
         expect(
           message.content[0].text === 'Page 1 (the page the user is reading):' &&
@@ -824,14 +899,14 @@ export async function run() {
         'one image, of page 300',
       );
       expect(
-        message.text.includes(`<highlight page="300">${highlight}</highlight>`),
+        message.selection.startsWith(`<highlight page="300">${highlight}</highlight>`),
         'the highlight names its page',
       );
       return { pages: pageTags(message.text) };
     });
 
     await check(
-      'whole document that does not fit: 20 pages are used and the popover says so',
+      'whole document that does not fit: as many nearby pages as fit, and the popover says which',
       async () => {
         await tidy();
         await setSettings({ readerContext: 5 });
@@ -841,22 +916,39 @@ export async function run() {
         const message = firstMessage(body);
         const notice = await uiText('.st-request-notice');
         const tags = pageTags(message.text);
-        await reader.screenshot(resolve(shots, '42-ask-fallback-notice.png'));
+        const [from, to] = [tags[0], tags.at(-1)];
+        await reader.screenshot(resolve(shots, '42-ask-partial-notice.png'));
         expect(
-          notice.length === 1 && notice[0] === FALLBACK_NOTICE,
-          'one muted line with the brief wording: ' + notice,
+          notice.length === 1 &&
+            notice[0] === `Document too large to send whole. Used pages ${from}–${to}.`,
+          'one muted line that names the range used: ' + notice,
         );
         expect(
-          message.text.includes('[Only pages 287–306 of 600 are included.]'),
-          'the 20-page window around page 300: 13 before, 6 after',
+          message.text.includes(`[Only pages ${from}–${to} of 600 are included.]`),
+          'the request says the same range',
         );
-        expect(tags.length === 20 && tags[0] === 287 && tags.at(-1) === 306, 'twenty page tags');
+        expect(
+          tags.length === to - from + 1 && tags.length > 40 && from < 300 && to > 300,
+          `one unbroken range around page 300, far more than 20 pages: ${from} to ${to}`,
+        );
+        const [before, after] = [300 - from, to - 300];
+        expect(
+          before >= 2 * after - 1 && before <= 2 * after + 2,
+          `about two pages before for each page after: ${before} before, ${after} after`,
+        );
         expect(message.images.length === 1, 'one image, the current page');
         const counters = (await reader.evaluate(`window.__debug`)).at(-1)[1];
-        expect(counters.pages === 20 && counters.images === 1, 'counters: 20 pages, 1 image');
-        const cached = (await pageTexts()).length;
-        report.timings = { ...(report.timings ?? {}), wholeDocumentFallbackMs: ms };
-        return { ms, bodyBytes: calls.at(-1).bodyBytes, pagesReadBeforeGivingUp: cached };
+        expect(counters.pages === tags.length && counters.images === 1, 'counters match');
+        // Text was extracted for the pages sent and for the one page that no longer fit.
+        const openDoc = await reader.evaluate(`location.hash.replace('#doc=', '')`);
+        const cached = (await pageTexts()).filter((t) => t.docId === openDoc).length;
+        expect(
+          cached === tags.length + 1,
+          `no page beyond the first that does not fit was read: ${cached} for ${tags.length}`,
+        );
+        report.timings = { ...(report.timings ?? {}), wholeDocumentPartialMs: ms };
+        report.topStop = { from, to, pages: tags.length, bodyBytes: calls.at(-1).bodyBytes };
+        return { ms, from, to, pages: tags.length, pagesRead: cached };
       },
     );
 
@@ -945,7 +1037,7 @@ export async function run() {
         expect(initial.stop === '5 pages' && initial.value === '2', 'default stop: 5 pages');
         expect(
           initial.help ===
-            'How many pages around your highlight are sent with each question in the PDF reader. Whole document is used when the document is small enough.',
+            'How many pages around your highlight are sent with each question in the PDF reader. Whole document sends everything when the document is small enough, otherwise as many nearby pages as fit.',
           'help text from the brief',
         );
         expect(

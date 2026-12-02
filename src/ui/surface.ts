@@ -65,4 +65,14 @@ export interface Surface<C extends SurfaceContext = ExtractedContext> {
   onViewChange?(listener: () => void): () => void;
   /** Called once per finished answer with the API's token counters, when the surface wants them. */
   onAnswer?(ctx: C, usage: Usage | undefined): void;
+  /**
+   * Told what the UI is about right now: the context the toolbar offers or the popover shows,
+   * null when neither is open. The reader keeps that selection drawn on the page meanwhile.
+   */
+  onActiveContext?(ctx: C | null): void;
+  /**
+   * False hides the popover's "PDF reader" button: on the reader page itself it would only
+   * open a second reader. Absent means shown, as on claude.ai.
+   */
+  readerButton?: boolean;
 }

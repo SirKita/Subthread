@@ -1,26 +1,45 @@
-// Puts together what a question about a PDF carries: decides the pages (page-window.ts,
+// Puts together the pages a question about a PDF carries: decides them (page-window.ts,
 // context-plan.ts), then fetches their text and renders the images. The pdf.js-touching parts
 // come in through `ContextDeps`, so the whole flow runs in unit tests without a document.
-import { planContext, wholeDocumentFits, type PageFacts, type PlanLimits } from './context-plan';
-import type { PageImage } from './page-image';
+//
+// The result depends on the page being read and the settings only, never on what was selected
+// on that page: a second question on the same page gets the very same pages, which is what lets
+// the API read them from its prompt cache.
+import {
+  contextBudget,
+  MAX_IMAGES,
+  nearestFirst,
+  planContext,
+  type PageFacts,
+  type PlanLimits,
+} from './context-plan';
+import { imageTokens, PAGE_IMAGE_LONG_EDGE, type PageImage } from './page-image';
 import type { PageText } from './page-text';
 import { textTokens } from './page-text';
 import { pagesIn, pageWindow } from './page-window';
+import { MAX_HIGHLIGHT_CHARS } from './selection';
 
 /** How much of the document goes with a question: a number of pages around it, or all of it. */
 export type ContextStop = number | 'all';
 
-/** The window used when the whole document was asked for but is too large. */
-export const FALLBACK_PAGES = 20;
+/**
+ * Tokens set aside for the selection whatever it is: the longest highlight, or the largest
+ * region image. A fixed amount, not the real one, so that the pages chosen near the ceiling do
+ * not change with the length of the highlight.
+ */
+export const SELECTION_RESERVE_TOKENS =
+  textTokens('x'.repeat(MAX_HIGHLIGHT_CHARS)) +
+  imageTokens(PAGE_IMAGE_LONG_EDGE, PAGE_IMAGE_LONG_EDGE);
 
 export interface ContextInput {
   /** File name of the document, as shown in the reader. */
   name: string;
   pageCount: number;
-  /** The page the highlight is on. */
+  /** The page the selection is on. */
   currentPage: number;
-  highlight: string;
   stop: ContextStop;
+  /** Images the selection itself sends (a region's crop): they count toward the image limit. */
+  selectionImages?: number;
 }
 
 /** How to get at the document. See `pdfContextDeps` in document-surface.ts for the real one. */
@@ -43,20 +62,19 @@ export interface ContextPage {
   omitted: boolean;
 }
 
-/** Everything the request builder needs, already fetched and rendered. */
+/** The pages of a request, already fetched and rendered. */
 export interface DocumentContextParts {
   name: string;
   pageCount: number;
   currentPage: number;
-  highlight: string;
   /** The included pages in page order: one unbroken range. */
   pages: ContextPage[];
   first: number;
   last: number;
-  /** The whole document was asked for but does not fit; a window was used instead. */
-  fellBack: boolean;
+  /** The whole document was asked for and does not fit: `first`..`last` is what does. */
+  partial: boolean;
   imageCount: number;
-  /** Estimated input tokens of the context: highlight, page text and images. */
+  /** Estimated input tokens: the reserve for the selection plus page text and images. */
   estimatedTokens: number;
 }
 
@@ -67,7 +85,11 @@ export async function assembleContext(
 ): Promise<DocumentContextParts> {
   const total = Math.max(1, Math.floor(input.pageCount) || 1);
   const current = Math.min(total, Math.max(1, Math.round(input.currentPage) || 1));
-  const planLimits: PlanLimits = { ...limits, baseTokens: textTokens(input.highlight) };
+  const planLimits: PlanLimits = {
+    ...limits,
+    baseTokens: limits.baseTokens ?? SELECTION_RESERVE_TOKENS,
+    maxImages: (limits.maxImages ?? MAX_IMAGES) - Math.max(0, input.selectionImages ?? 0),
+  };
 
   // Each page's text is read at most once per request, whatever asks for it.
   const texts = new Map<number, Promise<PageText>>();
@@ -88,23 +110,25 @@ export async function assembleContext(
     };
   };
 
-  let facts: PageFacts[] | null = null;
-  let fellBack = false;
+  const facts: PageFacts[] = [];
+  let partial = false;
   if (input.stop === 'all') {
-    // Read on only while the document can still fit: a long book is given up after the pages
-    // that fill the ceiling, not after all of them.
-    const all: PageFacts[] = [];
-    for (let page = 1; page <= total; page++) {
-      all.push(await factsOf(page));
-      if (!wholeDocumentFits(current, all, planLimits)) break;
+    // As much of the document as fits, read outward from the current page. The first page
+    // that does not fit ends it: a long book costs the pages that are sent plus one, never
+    // the whole text.
+    const budget = contextBudget(current, planLimits);
+    for (const page of nearestFirst(current, 1, total)) {
+      const next = await factsOf(page);
+      if (!budget.take(next)) {
+        partial = true;
+        break;
+      }
+      facts.push(next);
     }
-    if (all.length === total && wholeDocumentFits(current, all, planLimits)) facts = all;
-    else fellBack = true;
-  }
-  if (!facts) {
-    const size = input.stop === 'all' ? FALLBACK_PAGES : input.stop;
-    facts = [];
-    for (const page of pagesIn(pageWindow(current, total, size))) facts.push(await factsOf(page));
+  } else {
+    for (const page of pagesIn(pageWindow(current, total, input.stop))) {
+      facts.push(await factsOf(page));
+    }
   }
 
   const plan = planContext(current, facts, planLimits);
@@ -124,11 +148,10 @@ export async function assembleContext(
     name: input.name,
     pageCount: total,
     currentPage: current,
-    highlight: input.highlight,
     pages,
     first: plan.first,
     last: plan.last,
-    fellBack,
+    partial,
     imageCount: plan.imageCount,
     estimatedTokens: plan.estimatedTokens,
   };

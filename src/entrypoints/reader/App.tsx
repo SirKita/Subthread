@@ -28,6 +28,7 @@ import {
   supportsFilePicker,
   type PickedFile,
 } from '../../lib/reader/files';
+import { MarksLayer } from '../../lib/reader/marks-layer';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
 import { nextTheme, resolveTheme } from '../../lib/reader/theme';
 import { createDocumentSurface } from '../../lib/reader/document-surface';
@@ -155,6 +156,9 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     });
     viewerRef.current = viewer;
 
+    // What is drawn over the pages: for now the selection a question is being asked about.
+    const marks = new MarksLayer(viewer);
+
     // Side questions: a text selection on a page gets the shared toolbar and popover.
     const ui = mountUi(
       createDocumentSurface({
@@ -167,6 +171,12 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         },
         toPdfRects: (page, rects) => viewer.toPdfRects(page, rects),
         onViewChange: (listener) => viewer.onViewChange(listener),
+        showPending: (ctx) =>
+          marks.set(
+            ctx
+              ? [{ id: 'pending', page: ctx.page, kind: 'text', rects: ctx.rects, pending: true }]
+              : [],
+          ),
       }),
       { theme: resolveTheme(theme, systemDark) },
     );
@@ -185,6 +195,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       window.removeEventListener('pagehide', saver.flush);
       saver.flush();
       ui.unmount();
+      marks.destroy();
       viewer.destroy();
       void loadedRef.current?.destroy();
     };

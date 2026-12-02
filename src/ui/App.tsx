@@ -26,7 +26,16 @@ interface Props<C extends SurfaceContext> {
 export function App<C extends SurfaceContext>({ surface }: Props<C>) {
   const [toolbar, setToolbar] = useState<ToolbarState<C> | null>(null);
   const [popover, setPopover] = useState<PopoverState<C> | null>(null);
+  // What the open popover is about; it changes when a saved thread is opened inside it.
+  const [popoverCtx, setPopoverCtx] = useState<C | null>(null);
   const nextId = useRef(0);
+
+  // Tell the surface what the UI is about: the popover's context, or else the toolbar's.
+  const activeCtx = popover ? popoverCtx : (toolbar?.ctx ?? null);
+  useEffect(() => {
+    surface.onActiveContext?.(activeCtx);
+  }, [surface, activeCtx]);
+  useEffect(() => () => surface.onActiveContext?.(null), [surface]);
 
   useEffect(() => {
     let debounce: number | undefined;
@@ -80,6 +89,7 @@ export function App<C extends SurfaceContext>({ surface }: Props<C>) {
     const onRuntimeMessage = (raw: unknown): undefined => {
       if ((raw as { type?: string })?.type !== 'open-history') return;
       setToolbar(null);
+      setPopoverCtx(null);
       setPopover({ id: nextId.current++, kind: 'history' });
       return;
     };
@@ -107,6 +117,7 @@ export function App<C extends SurfaceContext>({ surface }: Props<C>) {
   const openPopover = (mode: Mode) => {
     if (!toolbar) return;
     // Only one popover at a time; replacing unmounts the old one, aborting its stream.
+    setPopoverCtx(toolbar.ctx);
     setPopover({
       id: nextId.current++,
       kind: 'selection',
@@ -134,6 +145,7 @@ export function App<C extends SurfaceContext>({ surface }: Props<C>) {
           ctx={popover.ctx}
           rect={popover.rect}
           onClose={() => setPopover(null)}
+          onContext={(ctx) => setPopoverCtx(ctx ?? null)}
         />
       )}
       {popover && popover.kind === 'history' && (
@@ -143,6 +155,7 @@ export function App<C extends SurfaceContext>({ surface }: Props<C>) {
           rect={null}
           initialView="history"
           onClose={() => setPopover(null)}
+          onContext={(ctx) => setPopoverCtx(ctx ?? null)}
         />
       )}
     </>

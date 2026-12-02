@@ -172,6 +172,12 @@ describe('shared UI on a second surface', () => {
       expect(titles(ui)).toEqual(['PDF reader', 'Settings', 'Close']);
     });
 
+    it('readerButton: false hides the PDF reader button (the reader itself)', async () => {
+      const ui = await explain(documentSurface({ readerButton: false }));
+      expect(titles(ui)).toEqual(['Settings', 'Close']);
+      expect(ui.query('.st-reader')).toBeNull();
+    });
+
     it('a surface with history still shows it (claude.ai)', async () => {
       const ui = await mountLight(
         h(Popover, {
@@ -304,6 +310,54 @@ describe('shared UI on a second surface', () => {
       await port.emit({ type: 'done', usage });
 
       expect(onAnswer).toHaveBeenCalledExactlyOnceWith(DOC_CTX, usage);
+    });
+
+    it('onActiveContext follows the toolbar, the popover and their closing', async () => {
+      const onActiveContext = vi.fn();
+      const surface = documentSurface({ onActiveContext });
+      const ui = await mountLight(h(App<DocContext>, { surface }));
+      const last = (): unknown => onActiveContext.mock.calls.at(-1)?.[0];
+      expect(last()).toBeNull();
+
+      await showToolbar(ui);
+      // Effects run a moment after the toolbar is in the page.
+      await vi.waitFor(() => expect(last()).toBe(DOC_CTX));
+
+      await act(() =>
+        ui.root.querySelectorAll<HTMLButtonElement>('.st-toolbar button')[1]!.click(),
+      );
+      expect(ui.query('.st-popover')).not.toBeNull();
+      expect(last()).toBe(DOC_CTX);
+      // From the toolbar to the popover the selection never stopped being the active one.
+      const seen = onActiveContext.mock.calls.map((call) => call[0]);
+      expect(seen.slice(seen.indexOf(DOC_CTX))).not.toContain(null);
+
+      await pressKey(document, 'Escape');
+      expect(ui.query('.st-popover')).toBeNull();
+      expect(last()).toBeNull();
+    });
+
+    it('onActiveContext is cleared when the toolbar goes away unused, and on unmount', async () => {
+      let signal: (() => void) | undefined;
+      const onActiveContext = vi.fn();
+      const surface = documentSurface({
+        onActiveContext,
+        onViewChange: (listener: () => void) => {
+          signal = listener;
+          return () => {};
+        },
+      });
+      const ui = await mountLight(h(App<DocContext>, { surface }));
+      const last = (): unknown => onActiveContext.mock.calls.at(-1)?.[0];
+      await showToolbar(ui);
+      await vi.waitFor(() => expect(last()).toBe(DOC_CTX));
+      await act(() => signal!());
+      expect(last()).toBeNull();
+
+      await showToolbar(ui);
+      await vi.waitFor(() => expect(last()).toBe(DOC_CTX));
+      await ui.unmount();
+      expect(onActiveContext.mock.calls.at(-1)?.[0]).toBeNull();
     });
   });
 });

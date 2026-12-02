@@ -17,11 +17,10 @@ const ctxOf = (highlight = 'attention', page = 14): DocumentContext => ({
 });
 
 /** What assembling would return for `input`: the current page as image and text. */
-const partsOf = (input: ContextInput, fellBack = false): DocumentContextParts => ({
+const partsOf = (input: ContextInput, partial = false): DocumentContextParts => ({
   name: input.name,
   pageCount: input.pageCount,
   currentPage: input.currentPage,
-  highlight: input.highlight,
   pages: [
     {
       page: input.currentPage,
@@ -40,14 +39,14 @@ const partsOf = (input: ContextInput, fellBack = false): DocumentContextParts =>
   ],
   first: input.currentPage,
   last: input.currentPage,
-  fellBack,
+  partial,
   imageCount: 1,
   estimatedTokens: 2300,
 });
 
-function setup(options: { fellBack?: boolean; docId?: string | null } = {}) {
+function setup(options: { partial?: boolean; docId?: string | null } = {}) {
   const open = { docId: options.docId === undefined ? DOC_ID : options.docId };
-  const assemble = vi.fn<typeof assembleContext>(async (input) => partsOf(input, options.fellBack));
+  const assemble = vi.fn<typeof assembleContext>(async (input) => partsOf(input, options.partial));
   const debug = vi.fn<(label: string, counters: Record<string, number>) => void>();
   const stop = vi.fn();
   const host: DocumentSurfaceHost = {
@@ -58,6 +57,7 @@ function setup(options: { fellBack?: boolean; docId?: string | null } = {}) {
         : null,
     toPdfRects: () => [],
     onViewChange: vi.fn(() => stop),
+    showPending: vi.fn(),
   };
   return {
     surface: createDocumentSurface(host, { assemble, debug }),
@@ -77,7 +77,6 @@ describe('createDocumentSurface', () => {
       name: 'paper.pdf',
       pageCount: 68,
       currentPage: 14,
-      highlight: 'attention',
       stop: 5,
     });
     await surface.buildRequest(ctxOf(), 'explain', undefined, { ...CONFIG, readerContext: 5 }, []);
@@ -95,8 +94,8 @@ describe('createDocumentSurface', () => {
       [],
     );
     const blocks = off.messages[0]!.content as Block[];
-    expect(blocks.map((block) => block.type)).toEqual(['text', 'image', 'text']);
-    expect((blocks[2] as { text: string }).text).toMatch(
+    expect(blocks.map((block) => block.type)).toEqual(['text', 'image', 'text', 'text']);
+    expect((blocks[3] as { text: string }).text).toMatch(
       /<highlight page="14">attention<\/highlight>\n\nWhy\?$/,
     );
     expect(off.system).toContain('built into a PDF reader');
@@ -146,7 +145,7 @@ describe('createDocumentSurface', () => {
   });
 
   it('tells the popover when the whole document did not fit', async () => {
-    const { surface } = setup({ fellBack: true });
+    const { surface } = setup({ partial: true });
     const request = await surface.buildRequest(
       ctxOf(),
       'explain',
@@ -154,8 +153,8 @@ describe('createDocumentSurface', () => {
       { ...CONFIG, readerContext: 5 },
       [],
     );
-    // One page in this fake; the real fallback window is 20.
-    expect(request.notice).toBe('Document too large for whole-document context. Used 1 pages.');
+    // The fake sends page 14 alone; the range is what was really used.
+    expect(request.notice).toBe('Document too large to send whole. Used pages 14–14.');
   });
 
   it('logs the usage counters of an answer, and nothing else', async () => {
@@ -182,14 +181,23 @@ describe('createDocumentSurface', () => {
     expect(JSON.stringify(debug.mock.calls)).not.toContain('private');
   });
 
-  it('has no history and no input guard, and passes view changes on', () => {
+  it('has no history, no input guard and no PDF reader button, and passes view changes on', () => {
     const { surface, host, stop } = setup();
     expect(surface.historySourceId()).toBeUndefined();
     expect(surface.history).toBeUndefined();
     expect(surface.inputGuard).toBe(false);
+    expect(surface.readerButton).toBe(false);
     const listener = vi.fn();
     expect(surface.onViewChange!(listener)).toBe(stop);
     expect(host.onViewChange).toHaveBeenCalledExactlyOnceWith(listener);
+  });
+
+  it('hands the selection the UI is about to the reader, to be drawn on the page', () => {
+    const { surface, host } = setup();
+    const ctx = ctxOf();
+    surface.onActiveContext!(ctx);
+    surface.onActiveContext!(null);
+    expect(vi.mocked(host.showPending!).mock.calls).toEqual([[ctx], [null]]);
   });
 
   it('extracts nothing from a selection outside the pages, or with no document open', () => {

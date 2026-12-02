@@ -35,6 +35,8 @@ interface Props<C extends SurfaceContext> {
   rect: AnchorRect | null;
   initialView?: View;
   onClose: () => void;
+  /** Told the context this popover is about, at first and when a saved thread replaces it. */
+  onContext?: (ctx: C | undefined) => void;
 }
 
 export function Popover<C extends SurfaceContext>({
@@ -44,6 +46,7 @@ export function Popover<C extends SurfaceContext>({
   rect,
   initialView,
   onClose,
+  onContext,
 }: Props<C>) {
   const [view, setView] = useState<View>(initialView ?? 'thread');
   const [mode, setMode] = useState<Mode>(initialMode ?? 'explain');
@@ -208,6 +211,10 @@ export function Popover<C extends SurfaceContext>({
     setStatus('done');
     setView('thread');
   };
+
+  useEffect(() => {
+    onContext?.(ctx);
+  }, [ctx]);
 
   useEffect(() => {
     inputRef.current?.focus({ preventScroll: true });
@@ -412,18 +419,20 @@ export function Popover<C extends SurfaceContext>({
             ☰
           </button>
         )}
-        <button
-          type="button"
-          class="st-icon st-reader"
-          title={t('popoverReader')}
-          aria-label={t('popoverReader')}
-          onClick={() => sendOpenReader()}
-        >
-          {/* A sheet of paper with a folded corner and two lines of text. */}
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-            <path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13V2.5ZM9 2.5v3h3M6 8.5h4M6 11h4" />
-          </svg>
-        </button>
+        {surface.readerButton !== false && (
+          <button
+            type="button"
+            class="st-icon st-reader"
+            title={t('popoverReader')}
+            aria-label={t('popoverReader')}
+            onClick={() => sendOpenReader()}
+          >
+            {/* A sheet of paper with a folded corner and two lines of text. */}
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+              <path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 4 13V2.5ZM9 2.5v3h3M6 8.5h4M6 11h4" />
+            </svg>
+          </button>
+        )}
         <button
           type="button"
           class="st-icon"

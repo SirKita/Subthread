@@ -17,6 +17,7 @@
   --rd-danger: #c0392b;
   --rd-page-edge: rgba(0, 0, 0, 0.12);
   --rd-selection: rgb(0 90 255 / 0.22);
+  --rd-mark-tint: rgb(255 196 0 / 0.3);
 }
 
 :root[data-theme='dark'] {
@@ -34,6 +35,7 @@
   --rd-page-edge: rgba(255, 255, 255, 0.14);
   /* Brighter than pdf.js's default so a selection stays visible on a darkened page. */
   --rd-selection: rgb(110 160 255 / 0.4);
+  --rd-mark-tint: rgb(255 214 102 / 0.26);
 }
 
 html,
@@ -511,4 +513,22 @@ body {
   font-size: 16px;
   font-weight: 600;
   pointer-events: none;
+}
+
+/* Marks over a page: the passage a question is about. One overlay per page, its children
+   placed in percentages of the page box. The overlay takes no pointer events, so text
+   selection and links underneath work as if it were not there. Not filtered in dark mode
+   (only the page canvas is), so each theme has its own tint. */
+.rd-marks {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.rd-mark-tint {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 2px;
+  background: var(--rd-mark-tint);
 }

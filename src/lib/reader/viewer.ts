@@ -9,6 +9,7 @@ import {
   PDFViewer,
   SpreadMode,
 } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import type { PageGeometry } from './marks';
 import { PDF_IMAGE_RESOURCES } from './pdf';
 import type { PdfRect } from './selection';
 import {
@@ -67,7 +68,11 @@ const samePoint = (a: number | null, b: number | null): boolean =>
 
 interface PageViewLike {
   div: HTMLElement;
-  viewport: { convertToPdfPoint(x: number, y: number): number[] };
+  viewport: {
+    convertToPdfPoint(x: number, y: number): number[];
+    viewBox: number[];
+    rotation: number;
+  };
 }
 
 export class ReaderViewer {
@@ -78,6 +83,7 @@ export class ReaderViewer {
   readonly #callbacks: ViewerCallbacks;
   readonly #abort = new AbortController();
   readonly #viewListeners = new Set<() => void>();
+  readonly #pageListeners = new Set<(page: number) => void>();
 
   #doc: PDFDocumentProxy | null = null;
   /** Bumped per document so late callbacks of a replaced document are ignored. */
@@ -126,7 +132,12 @@ export class ReaderViewer {
       this.#viewChanged();
     });
     this.#eventBus.on('updateviewarea', () => this.#emitView());
-    this.#eventBus.on('pagerendered', () => this.#settle());
+    this.#eventBus.on('pagerendered', (event: { pageNumber?: number }) => {
+      this.#settle();
+      if (typeof event?.pageNumber === 'number') {
+        for (const listener of this.#pageListeners) listener(event.pageNumber);
+      }
+    });
 
     // Anything the user does to move around ends "restore" mode (see #settle).
     const acted = (): void => this.#acted();
@@ -152,6 +163,26 @@ export class ReaderViewer {
 
   #viewChanged(): void {
     for (const listener of this.#viewListeners) listener();
+  }
+
+  /** Subscribe to a page having been drawn (again). Returns an unsubscribe function. */
+  onPageRendered(listener: (page: number) => void): () => void {
+    this.#pageListeners.add(listener);
+    return () => this.#pageListeners.delete(listener);
+  }
+
+  /** The element pdf.js keeps for a page, whether it is drawn or not; null without one. */
+  pageElement(page: number): HTMLElement | null {
+    const pageView = this.#viewer.getPageView(page - 1) as PageViewLike | undefined;
+    return pageView?.div?.isConnected ? pageView.div : null;
+  }
+
+  /** The page's box in PDF points and its rotation, for placing marks on it. */
+  pageGeometry(page: number): PageGeometry | null {
+    const viewport = (this.#viewer.getPageView(page - 1) as PageViewLike | undefined)?.viewport;
+    if (!viewport || viewport.viewBox.length < 4) return null;
+    const [x0 = 0, y0 = 0, x1 = 0, y1 = 0] = viewport.viewBox;
+    return { viewBox: [x0, y0, x1, y1], rotation: viewport.rotation };
   }
 
   /** Show `doc`, restoring `view` (the stored view of this document, or the default). */

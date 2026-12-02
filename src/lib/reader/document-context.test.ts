@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { TOKEN_CEILING } from './context-plan';
 import {
   assembleContext,
-  FALLBACK_PAGES,
+  SELECTION_RESERVE_TOKENS,
   type ContextDeps,
   type ContextInput,
 } from './document-context';
@@ -36,7 +36,6 @@ function fakeDocument(pageCount: number, chars = 700, scanned: number[] = []) {
     name: 'paper.pdf',
     pageCount,
     currentPage,
-    highlight: 'attention',
     stop,
   });
   return { deps, input };
@@ -54,8 +53,7 @@ describe('assembleContext: a window of pages', () => {
     expect(numbers(parts.pages)).toEqual([11, 12, 13, 14, 15]);
     expect([parts.first, parts.last, parts.currentPage, parts.pageCount]).toEqual([11, 15, 14, 68]);
     expect(parts.name).toBe('paper.pdf');
-    expect(parts.highlight).toBe('attention');
-    expect(parts.fellBack).toBe(false);
+    expect(parts.partial).toBe(false);
 
     const current = parts.pages.find((p) => p.page === 14)!;
     expect(current.image?.data).toBe('image-of-page-14');
@@ -103,19 +101,22 @@ describe('assembleContext: a window of pages', () => {
     expect(current.scanned).toBe(true);
   });
 
-  it('estimates tokens as highlight plus page text plus images', async () => {
+  it('estimates tokens as the selection reserve plus page text plus images', async () => {
     const { deps, input } = fakeDocument(68, 700);
     const parts = await assembleContext(input(14, 3), deps);
-    // "attention" is 9 characters: 3 tokens. Three pages of 700 characters: 200 tokens each.
-    expect(parts.estimatedTokens).toBe(3 + 3 * 200 + IMAGE_TOKENS);
+    // The longest highlight (4,000 characters) plus the largest region image (1568 x 1568).
+    expect(SELECTION_RESERVE_TOKENS).toBe(1143 + 3136);
+    // Three pages of 700 characters: 200 tokens each.
+    expect(parts.estimatedTokens).toBe(SELECTION_RESERVE_TOKENS + 3 * 200 + IMAGE_TOKENS);
   });
 
   it('trims the window from the far ends when it is over the ceiling', async () => {
     const { deps, input } = fakeDocument(68, 35_000); // 10,000 tokens a page
     const parts = await assembleContext(input(30, 20), deps);
     expect(parts.estimatedTokens).toBeLessThanOrEqual(TOKEN_CEILING);
-    expect(numbers(parts.pages)).toEqual([26, 27, 28, 29, 30, 31, 32, 33]);
-    expect(parts.fellBack).toBe(false);
+    // Eight pages fit: five before and two after, a page after counting twice as far.
+    expect(numbers(parts.pages)).toEqual([25, 26, 27, 28, 29, 30, 31, 32]);
+    expect(parts.partial).toBe(false);
   });
 
   it('uses the whole document when it has fewer pages than the window', async () => {
@@ -135,61 +136,95 @@ describe('assembleContext: whole document', () => {
     const { deps, input } = fakeDocument(40, 3500); // 40,000 tokens
     const parts = await assembleContext(input(14, 'all'), deps);
     expect(numbers(parts.pages)).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
-    expect(parts.fellBack).toBe(false);
+    expect(parts.partial).toBe(false);
     expect([parts.first, parts.last]).toEqual([1, 40]);
     expect(calls(deps.readText)).toHaveLength(40);
     expect(calls(deps.renderImage)).toEqual([14]);
   });
 
-  it('falls back to 20 pages around the current page when the text is too large', async () => {
+  it('too large: sends as many pages as fit, nearest first, a page after counting twice', async () => {
     const { deps, input } = fakeDocument(500, 3500); // 1,000 tokens a page
     const parts = await assembleContext(input(200, 'all'), deps);
-    expect(FALLBACK_PAGES).toBe(20);
-    expect(parts.fellBack).toBe(true);
-    expect(numbers(parts.pages)).toEqual(Array.from({ length: 20 }, (_, i) => 187 + i));
-    expect([parts.first, parts.last]).toEqual([187, 206]);
+    // 90,000 less the selection reserve and the page image leaves room for 83 pages:
+    // 55 before the current page and 27 after it.
+    expect(parts.partial).toBe(true);
+    expect([parts.first, parts.last]).toEqual([145, 227]);
+    expect(numbers(parts.pages)).toEqual(Array.from({ length: 83 }, (_, i) => 145 + i));
+    expect(parts.estimatedTokens).toBeLessThanOrEqual(TOKEN_CEILING);
+    expect(parts.estimatedTokens).toBe(SELECTION_RESERVE_TOKENS + 83 * 1000 + IMAGE_TOKENS);
   });
 
-  it('gives up on the whole document as soon as it cannot fit, without reading all of it', async () => {
+  it('reads outward from the current page and stops at the first page that does not fit', async () => {
     const { deps, input } = fakeDocument(500, 3500);
     await assembleContext(input(200, 'all'), deps);
-    // 90 pages fill the ceiling; then the 20 pages of the window. Far fewer than 500.
-    const read = new Set(calls(deps.readText));
-    expect(read.size).toBeLessThanOrEqual(91 + 20);
-    expect(read.has(500)).toBe(false);
+    const read = calls(deps.readText);
+    // The 83 pages that are sent and the one that was refused: never the whole document.
+    expect(read).toHaveLength(84);
+    expect(read.slice(0, 7)).toEqual([200, 199, 198, 201, 197, 196, 202]);
+    expect(read.at(-1)).toBe(144);
+    expect(Math.min(...read)).toBe(144);
+    expect(Math.max(...read)).toBe(227);
+    expect(calls(deps.renderImage)).toEqual([200]);
   });
 
-  it('falls back when the document has more scanned pages than images allowed', async () => {
+  it('at the start of a long document the pages come from after the current page', async () => {
+    const { deps, input } = fakeDocument(500, 3500);
+    const parts = await assembleContext(input(2, 'all'), deps);
+    expect(parts.partial).toBe(true);
+    expect([parts.first, parts.last]).toEqual([1, 83]);
+  });
+
+  it('stops at the image limit too: a long scanned document sends its 20 nearest pages', async () => {
     const scanned = Array.from({ length: 30 }, (_, i) => i + 1);
     const { deps, input } = fakeDocument(30, 0, scanned);
     const parts = await assembleContext(input(15, 'all'), deps);
-    expect(parts.fellBack).toBe(true);
+    expect(parts.partial).toBe(true);
     expect(parts.imageCount).toBe(20);
-    expect(parts.pages.filter((p) => p.omitted)).toHaveLength(0); // 20-page window, 20 images
+    expect(parts.pages.filter((p) => p.omitted)).toHaveLength(0);
     expect(numbers(parts.pages)).toEqual(Array.from({ length: 20 }, (_, i) => 2 + i));
+    // 20 images, and the page that would have been the 21st.
+    expect(calls(deps.readText)).toHaveLength(21);
+  });
+
+  it('an image of the selection itself takes one of the 20 image places', async () => {
+    const scanned = Array.from({ length: 30 }, (_, i) => i + 1);
+    const { deps, input } = fakeDocument(30, 0, scanned);
+    const parts = await assembleContext({ ...input(15, 'all'), selectionImages: 1 }, deps);
+    expect(parts.imageCount).toBe(19);
+    expect(numbers(parts.pages)).toEqual(Array.from({ length: 19 }, (_, i) => 3 + i));
+    const windowed = await assembleContext({ ...input(15, 20), selectionImages: 1 }, deps);
+    expect(windowed.imageCount).toBe(19);
+    expect(windowed.pages.filter((p) => p.omitted)).toHaveLength(1);
   });
 
   it('allows a short scanned document that stays within 20 images', async () => {
     const scanned = Array.from({ length: 12 }, (_, i) => i + 1);
     const { deps, input } = fakeDocument(12, 0, scanned);
     const parts = await assembleContext(input(3, 'all'), deps);
-    expect(parts.fellBack).toBe(false);
+    expect(parts.partial).toBe(false);
     expect(parts.imageCount).toBe(12);
   });
 
-  it('a fallback on a short but dense document still respects the ceiling', async () => {
+  it('a short but dense document is cut to what fits', async () => {
     const { deps, input } = fakeDocument(15, 35_000); // 10,000 tokens a page, 150,000 in all
     const parts = await assembleContext(input(8, 'all'), deps);
-    expect(parts.fellBack).toBe(true);
+    expect(parts.partial).toBe(true);
     expect(parts.estimatedTokens).toBeLessThanOrEqual(TOKEN_CEILING);
-    expect(numbers(parts.pages)).toContain(8);
-    expect(parts.pages.length).toBe(8);
+    expect(numbers(parts.pages)).toEqual([3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
-  it('reads each page text once even when a fallback follows', async () => {
+  it('reads each page text once', async () => {
     const { deps, input } = fakeDocument(500, 3500);
     await assembleContext(input(30, 'all'), deps);
     const read = calls(deps.readText);
     expect(new Set(read).size).toBe(read.length);
+  });
+
+  it('gives the same pages whatever is selected on the page: nothing of it is an input', async () => {
+    const first = fakeDocument(500, 3500);
+    const second = fakeDocument(500, 3500);
+    const a = await assembleContext(first.input(200, 'all'), first.deps);
+    const b = await assembleContext(second.input(200, 'all'), second.deps);
+    expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 });

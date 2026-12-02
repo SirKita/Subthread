@@ -40,21 +40,44 @@ export interface ContextPlan {
   first: number;
   last: number;
   imageCount: number;
-  /** Estimated input tokens: the base (highlight and question) plus page text and images. */
+  /** Estimated input tokens: the base (the selection) plus page text and images. */
   estimatedTokens: number;
   /** Pages cut from the far ends to get under the ceiling. */
   droppedForCeiling: number;
 }
 
 export interface PlanLimits {
-  /** Tokens that are sent whatever the pages: the highlight and the question. */
+  /** Tokens that are sent whatever the pages: the selection. */
   baseTokens?: number;
   maxImages?: number;
   ceiling?: number;
 }
 
+/**
+ * How far `page` is from the current one whenever something has to give. A page after the
+ * current one counts as twice as far as a page before it: what a passage means is mostly
+ * settled by what came earlier. Every rule in this file that prefers "nearer" pages uses this.
+ */
+export function pageDistance(current: number, page: number): number {
+  return page <= current ? current - page : 2 * (page - current);
+}
+
+/**
+ * The pages `first`..`last` from nearest to farthest (see pageDistance), the earlier page first
+ * when two are equally far. Any leading part of this order is one unbroken range around the
+ * current page, which is why pages are added in this order and dropped in the reverse of it.
+ */
+export function nearestFirst(current: number, first: number, last: number): number[] {
+  const pages: number[] = [];
+  for (let page = first; page <= last; page++) pages.push(page);
+  return pages.sort((a, b) => pageDistance(current, a) - pageDistance(current, b) || a - b);
+}
+
 const wantsImage = (facts: PageFacts, current: number): boolean =>
   facts.page === current || !facts.hasText;
+
+const tokensOf = (facts: PageFacts, current: number): number =>
+  (facts.hasText ? facts.textTokens : 0) + (wantsImage(facts, current) ? facts.imageTokens : 0);
 
 /**
  * Plan a request for the pages in `facts` (the window around `current`, which must be among
@@ -64,8 +87,10 @@ const wantsImage = (facts: PageFacts, current: number): boolean =>
  * - Any other page goes as text when it has a text layer, otherwise as an image.
  * - At most `maxImages` images, nearest pages first. A scanned page beyond that stays in the
  *   plan marked `omitted`, so the model is told the page exists.
- * - Over the ceiling, whole pages are dropped from the far ends, farthest first, the later page
- *   first when two are equally far. The current page is never dropped.
+ * - Over the ceiling, whole pages are dropped from the far ends, farthest first. The current
+ *   page is never dropped.
+ *
+ * "Nearest" and "farthest" are by pageDistance in both rules.
  */
 export function planContext(
   current: number,
@@ -77,9 +102,8 @@ export function planContext(
   if (!sorted.some((f) => f.page === current)) {
     throw new Error('context plan: the current page is not among the candidate pages');
   }
-  const distance = (page: number): number => Math.abs(page - current);
+  const distance = (page: number): number => pageDistance(current, page);
 
-  // Images: nearest first, the earlier page first when two are equally near.
   const withImage = new Set(
     sorted
       .filter((f) => wantsImage(f, current))
@@ -107,7 +131,7 @@ export function planContext(
   while (total > ceiling && pages.length > 1) {
     const head = pages[0]!;
     const tail = pages[pages.length - 1]!;
-    // The later page goes first on a tie: what came before a passage explains it more often.
+    // The reverse of nearestFirst: on a tie the later page goes first.
     const dropTail =
       head.planned.page === current ||
       (tail.planned.page !== current && distance(tail.planned.page) >= distance(head.planned.page));
@@ -127,25 +151,41 @@ export function planContext(
   };
 }
 
+/** A running count of what the pages taken so far cost. */
+export interface ContextBudget {
+  /**
+   * Count the page in if it still fits under the ceiling and the image limit. False means it
+   * does not fit and nothing was counted. The current page always fits: it is never left out.
+   */
+  take(facts: PageFacts): boolean;
+  readonly tokens: number;
+  readonly images: number;
+}
+
 /**
- * Whether the whole document may be sent: every page as planned above must fit under the
- * ceiling, and no more pages may need an image than the image limit allows. Works on a prefix
- * of the document too: once a prefix does not fit, the whole cannot.
+ * For sending as much of a document as fits: hand pages to `take` in nearestFirst order and
+ * stop at the first one that is refused. What was taken then needs no trimming, and no page
+ * further out ever has to be looked at.
  */
-export function wholeDocumentFits(
-  current: number,
-  facts: PageFacts[],
-  limits: PlanLimits = {},
-): boolean {
+export function contextBudget(current: number, limits: PlanLimits = {}): ContextBudget {
   const { baseTokens = 0, maxImages = MAX_IMAGES, ceiling = TOKEN_CEILING } = limits;
   let tokens = baseTokens;
   let images = 0;
-  for (const f of facts) {
-    if (f.hasText) tokens += f.textTokens;
-    if (wantsImage(f, current)) {
-      images++;
-      tokens += f.imageTokens;
-    }
-  }
-  return images <= maxImages && tokens <= ceiling;
+  return {
+    take(facts) {
+      const cost = tokensOf(facts, current);
+      const image = wantsImage(facts, current) ? 1 : 0;
+      const fits = tokens + cost <= ceiling && images + image <= Math.max(1, maxImages);
+      if (!fits && facts.page !== current) return false;
+      tokens += cost;
+      images += image;
+      return true;
+    },
+    get tokens() {
+      return tokens;
+    },
+    get images() {
+      return images;
+    },
+  };
 }
