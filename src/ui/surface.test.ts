@@ -492,6 +492,68 @@ describe('shared UI on a second surface', () => {
       );
     });
 
+    it('an open-thread command opens that saved thread at the given place, asking nothing', async () => {
+      const controller = createUiController<DocContext>();
+      const onActiveContext = vi.fn();
+      const surface = documentSurface({ onActiveContext });
+      const ui = await mountLight(h(App<DocContext>, { surface, controller }));
+      const marked: DocContext = { highlight: 'a marked passage', page: 9, docId: 'doc-1' };
+      const thread = {
+        id: 'saved-1',
+        createdAt: 1000,
+        updatedAt: 2000,
+        mode: 'explain' as const,
+        highlight: marked.highlight,
+        ctx: marked,
+        exchanges: [{ answer: 'The saved answer.' }],
+      };
+      const at = { top: 300, bottom: 314, left: 700, right: 714, width: 14, height: 14 };
+
+      await act(() => controller.send({ type: 'open-thread', thread, rect: at }));
+      const popover = ui.query<HTMLElement>('.st-popover')!;
+      expect(ui.query('.st-highlight')!.textContent).toBe('a marked passage');
+      expect(ui.query('.st-answer')!.textContent).toBe('The saved answer.');
+      // Anchored at the marker: below it, not at the edge of the window.
+      expect(popover.style.top).toBe('322px');
+      expect(popover.style.right).toBe('');
+      await vi.waitFor(() => expect(onActiveContext.mock.calls.at(-1)?.[0]).toBe(marked));
+      // Opening a saved thread asks nothing, even though it was started with Explain.
+      expect(surface.buildRequest).not.toHaveBeenCalled();
+
+      const input = ui.query<HTMLInputElement>('.st-question')!;
+      input.value = 'And why?';
+      await pressKey(input, 'Enter');
+      await vi.waitFor(() => expect(surface.buildRequest).toHaveBeenCalledTimes(1));
+      const [ctx, , question, , sideThread] = vi.mocked(surface.buildRequest).mock.calls[0]!;
+      expect([ctx, question, sideThread]).toEqual([
+        marked,
+        'And why?',
+        [{ answer: 'The saved answer.' }],
+      ]);
+    });
+
+    it('a second open-thread command replaces the popover with the other thread', async () => {
+      const controller = createUiController<DocContext>();
+      const ui = await mountLight(h(App<DocContext>, { surface: documentSurface(), controller }));
+      const threadOf = (id: string, answer: string) => ({
+        id,
+        createdAt: 1,
+        updatedAt: 2,
+        mode: 'explain' as const,
+        highlight: id,
+        ctx: { highlight: id, page: 1, docId: 'doc-1' },
+        exchanges: [{ answer }],
+      });
+      await act(() =>
+        controller.send({ type: 'open-thread', thread: threadOf('one', 'First.'), rect: RECT }),
+      );
+      await act(() =>
+        controller.send({ type: 'open-thread', thread: threadOf('two', 'Second.'), rect: RECT }),
+      );
+      expect(ui.root.querySelectorAll('.st-popover')).toHaveLength(1);
+      expect(ui.query('.st-answer')!.textContent).toBe('Second.');
+    });
+
     it('a mouse release that ends no selection leaves the toolbar the page asked for', async () => {
       const controller = createUiController<DocContext>();
       const surface = documentSurface({

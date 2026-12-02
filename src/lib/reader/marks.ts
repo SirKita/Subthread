@@ -56,3 +56,42 @@ export function rectToBox(rect: PdfRect, geometry: PageGeometry): PageBox {
 export function percent(fraction: number): string {
   return `${Math.round(fraction * 100000) / 1000}%`;
 }
+
+// ---- margin markers ----
+
+/**
+ * Markers closer than this, as a fraction of the page height, count as being at the same
+ * height and are put side by side. 3% of an A4 page is about two lines of text; a marker
+ * (14 CSS pixels) is smaller than that from 50% zoom up.
+ */
+export const PIN_SAME_HEIGHT = 0.03;
+
+export interface PinInput {
+  id: string;
+  /** Top of the thread's first rect, as a fraction of the page height. */
+  top: number;
+}
+
+export interface PinPlace extends PinInput {
+  /** 0 is the column next to the page edge; higher columns lie further into the page. */
+  column: number;
+}
+
+/**
+ * Give every marker of one page a column so that no two markers of a column are closer than
+ * `tolerance`: markers at the same height end up side by side instead of on top of each other.
+ * Markers keep their own height. The result is in the order of the input.
+ */
+export function stackPins(pins: PinInput[], tolerance: number = PIN_SAME_HEIGHT): PinPlace[] {
+  const order = pins.map((pin, index) => ({ pin, index })).sort((a, b) => a.pin.top - b.pin.top);
+  // For each column, the height of the marker placed in it last (the lowest so far).
+  const lowest: number[] = [];
+  const columns = new Array<number>(pins.length).fill(0);
+  for (const { pin, index } of order) {
+    let column = lowest.findIndex((top) => pin.top - top >= tolerance);
+    if (column < 0) column = lowest.length;
+    lowest[column] = pin.top;
+    columns[index] = column;
+  }
+  return pins.map((pin, index) => ({ ...pin, column: columns[index]! }));
+}

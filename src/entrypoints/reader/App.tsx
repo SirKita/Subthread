@@ -33,8 +33,9 @@ import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
 import { regionContext } from '../../lib/reader/region';
 import { RegionSelect } from '../../lib/reader/region-select';
 import type { DocumentContext } from '../../lib/reader/selection';
+import { marksOf, readShowMarks, writeShowMarks } from '../../lib/reader/thread-marks';
 import { nextTheme, resolveTheme } from '../../lib/reader/theme';
-import { createDocumentHistory } from '../../lib/reader/document-history';
+import { createDocumentHistory, type DocumentThread } from '../../lib/reader/document-history';
 import { createDocumentSurface } from '../../lib/reader/document-surface';
 import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
 import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
@@ -42,6 +43,7 @@ import { DEFAULT_ZOOM, shortcutFor, wheelZoomFactor } from '../../lib/reader/zoo
 import type { ReaderTheme } from '../../lib/storage/settings';
 import { isOwnUiEvent } from '../../ui/dom';
 import { mountUi, type MountedUi } from '../../ui/mount';
+import { snapshotRect } from '../../ui/types';
 import { EmptyState } from './EmptyState';
 import { Close } from './icons';
 import { applyTheme, systemDarkQuery } from './theme-dom';
@@ -107,6 +109,10 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   /** The shared Explain / Ask toolbar and popover, mounted over the reader. */
   const uiRef = useRef<MountedUi<DocumentContext> | null>(null);
   const regionRef = useRef<RegionSelect | null>(null);
+  /** Saved side questions are marked on the pages ("Show marks"). */
+  const [showMarks, setShowMarks] = useState(() => readShowMarks());
+  const showMarksRef = useRef(showMarks);
+  const marksRef = useRef<{ redraw(): void; reload(): Promise<void>; clear(): void } | null>(null);
   /**
    * The open document's file handle. Chrome keeps read access to a file only while some page
    * still holds a handle to it, so holding it here keeps access alive for as long as the
@@ -163,9 +169,6 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     });
     viewerRef.current = viewer;
 
-    // What is drawn over the pages: for now the selection a question is being asked about.
-    const marks = new MarksLayer(viewer);
-
     // Saved side questions of the open document. Opening one from the list scrolls to it.
     const history = createDocumentHistory({
       reveal: (thread) => {
@@ -173,6 +176,38 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         if (rect) viewer.revealRect(thread.ctx.page, rect);
       },
     });
+
+    // What is drawn over the pages: the saved threads of the open document (there is no other
+    // store of marks) and the selection a question is being asked about.
+    let threads: DocumentThread[] = [];
+    let pending: DocumentContext | null = null;
+    const marks = new MarksLayer(viewer, {
+      // A margin marker: its thread opens in the popover, anchored at the marker.
+      onOpen: (id, rect) => {
+        const thread = threads.find((entry) => entry.id === id);
+        if (thread) ui.openThread(thread, snapshotRect(rect));
+      },
+    });
+    const redraw = (): void => marks.set(marksOf(threads, pending, showMarksRef.current));
+    const reload = async (): Promise<void> => {
+      const docId = docIdRef.current;
+      const listed = docId ? await history.list(docId).catch(() => []) : [];
+      if (docId !== docIdRef.current) return; // another document was opened meanwhile
+      threads = listed;
+      redraw();
+    };
+    // Saved, deleted or cleared: the marks follow at once.
+    history.onChange((docId) => {
+      if (docId === docIdRef.current) void reload();
+    });
+    marksRef.current = {
+      redraw,
+      reload,
+      clear: () => {
+        threads = [];
+        redraw();
+      },
+    };
 
     // Side questions: a text selection on a page gets the shared toolbar and popover.
     const ui = mountUi(
@@ -187,20 +222,10 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
           },
           toPdfRects: (page, rects) => viewer.toPdfRects(page, rects),
           onViewChange: (listener) => viewer.onViewChange(listener),
-          showPending: (ctx) =>
-            marks.set(
-              ctx
-                ? [
-                    {
-                      id: 'pending',
-                      page: ctx.page,
-                      kind: ctx.kind,
-                      rects: ctx.rects,
-                      pending: true,
-                    },
-                  ]
-                : [],
-            ),
+          showPending: (ctx) => {
+            pending = ctx;
+            redraw();
+          },
         },
         { history },
       ),
@@ -311,6 +336,9 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       docIdRef.current = docId;
       docNameRef.current = picked.file.name;
       viewer.open(loaded.doc, stored?.view);
+      // The marks of the old document go; those of this one come with its threads.
+      marksRef.current?.clear();
+      void marksRef.current?.reload();
 
       const pageCount = loaded.doc.numPages;
       const handle = picked.handle ?? stored?.handle;
@@ -481,6 +509,15 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     region.toggle();
   }
 
+  /** "Show marks" in the layout menu: remembered for the next visit. */
+  function toggleMarks(): void {
+    const next = !showMarksRef.current;
+    showMarksRef.current = next;
+    setShowMarks(next);
+    writeShowMarks(next);
+    marksRef.current?.redraw();
+  }
+
   function cycleTheme(): void {
     const next = nextTheme(theme, systemDark);
     setTheme(next);
@@ -507,6 +544,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         onTheme={cycleTheme}
         regionMode={regionMode}
         onRegion={toggleRegionMode}
+        showMarks={showMarks}
+        onShowMarks={toggleMarks}
         onOpen={() => void chooseFile()}
         onSettings={sendOpenOptions}
         onDone={() => viewerRef.current?.focus()}

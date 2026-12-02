@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Mode } from '../lib/api/prompts';
+import type { ThreadRecord } from '../lib/history/surface-history';
 import type { UiController } from './controller';
 import { isOwnUiEvent, isSelectionInOwnUi } from './dom';
 import { Popover } from './Popover';
@@ -19,6 +20,7 @@ interface ToolbarState<C> {
 
 type PopoverState<C> =
   | { id: number; kind: 'selection'; mode: Mode; ctx: C; rect: AnchorRect }
+  | { id: number; kind: 'thread'; thread: ThreadRecord<C>; rect: AnchorRect }
   | { id: number; kind: 'history' };
 
 interface Props<C extends SurfaceContext> {
@@ -129,9 +131,21 @@ export function App<C extends SurfaceContext>({ surface, controller }: Props<C>)
   useEffect(
     () =>
       controller?.subscribe((command) => {
-        // 'select': the same toolbar a text selection gets, for a context the page made.
-        setPopover(null);
-        setToolbar({ ctx: command.ctx, rect: command.rect, fromSelection: false });
+        if (command.type === 'select') {
+          // The same toolbar a text selection gets, for a context the page made.
+          setPopover(null);
+          setToolbar({ ctx: command.ctx, rect: command.rect, fromSelection: false });
+        } else {
+          // A saved thread, opened where its mark is.
+          setToolbar(null);
+          setPopoverCtx(command.thread.ctx);
+          setPopover({
+            id: nextId.current++,
+            kind: 'thread',
+            thread: command.thread,
+            rect: command.rect,
+          });
+        }
       }),
     [controller],
   );
@@ -165,6 +179,16 @@ export function App<C extends SurfaceContext>({ surface, controller }: Props<C>)
           surface={surface}
           mode={popover.mode}
           ctx={popover.ctx}
+          rect={popover.rect}
+          onClose={() => setPopover(null)}
+          onContext={(ctx) => setPopoverCtx(ctx ?? null)}
+        />
+      )}
+      {popover && popover.kind === 'thread' && (
+        <Popover
+          key={popover.id}
+          surface={surface}
+          savedThread={popover.thread}
           rect={popover.rect}
           onClose={() => setPopover(null)}
           onContext={(ctx) => setPopoverCtx(ctx ?? null)}

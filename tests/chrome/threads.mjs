@@ -69,6 +69,7 @@ export async function run() {
       decode,
       dragBox,
       regionMode,
+      uiRect,
     } = uiDriver(reader, calls);
 
     const readerTabs = async () =>
@@ -99,6 +100,51 @@ export async function run() {
       })()`);
       if (!at) throw new Error('no history row with: ' + containing);
       await reader.clickAt(at.x, at.y);
+    };
+    /** What is drawn over one page, in client coordinates, plus where the page itself is. */
+    const marksOn = (pageNumber) =>
+      reader.evaluate(`(() => {
+        const page = document.querySelector('.pdfViewer .page[data-page-number="${pageNumber}"]');
+        if (!page) return null;
+        const box = (e) => { const b = e.getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height, right: b.right, bottom: b.bottom }; };
+        const overlay = page.querySelector('.rd-marks');
+        return {
+          page: box(page),
+          overlayEvents: overlay ? getComputedStyle(overlay).pointerEvents : null,
+          tints: [...page.querySelectorAll('.rd-mark-tint')].map((e) => ({ ...box(e), id: e.dataset.mark, pending: e.dataset.pending === 'true', colour: getComputedStyle(e).backgroundColor })),
+          outlines: [...page.querySelectorAll('.rd-mark-outline')].map((e) => ({ ...box(e), id: e.dataset.mark, pending: e.dataset.pending === 'true', colour: getComputedStyle(e).borderTopColor })),
+          pins: [...page.querySelectorAll('.rd-mark-pin')].map((e) => ({ ...box(e), id: e.dataset.mark, title: e.title, column: e.style.getPropertyValue('--rd-pin-column'), events: getComputedStyle(e).pointerEvents })),
+        };
+      })()`);
+    /** Where the text line that starts with `quote` is on screen. */
+    const lineBox = (pageNumber, quote) =>
+      reader.evaluate(`(() => {
+        const start = ${JSON.stringify(quote.slice(0, 24))};
+        const span = [...document.querySelectorAll('.pdfViewer .page[data-page-number="${pageNumber}"] .textLayer span')].find((s) => s.textContent.trim().startsWith(start));
+        if (!span) return null;
+        const b = span.getBoundingClientRect();
+        return { x: b.left, y: b.top, w: b.width, h: b.height };
+      })()`);
+    /** What the page hands the mouse at a point: never one of our tints or outlines. */
+    const hitAt = (x, y) =>
+      reader.evaluate(
+        `(() => { const e = document.elementFromPoint(${x}, ${y}); return { tag: e?.tagName ?? null, inMarks: !!e?.closest('.rd-marks'), layer: e?.closest('.textLayer, .annotationLayer, .canvasWrapper')?.className ?? null }; })()`,
+      );
+    /** Choose an item of a reader toolbar menu; the item may carry a check mark. */
+    const menuChoose = async (menuTitle, item) => {
+      await clickText(reader, '.rd-toolbar button', menuTitle);
+      await reader.waitFor(`!!document.querySelector('.rd-menu-list')`, { label: 'menu open' });
+      const at = await reader.evaluate(`(() => {
+        const e = [...document.querySelectorAll('.rd-menu-item')].find((n) => n.textContent.includes(${JSON.stringify(item)}));
+        if (!e) return null;
+        const b = e.getBoundingClientRect();
+        return { x: b.left + b.width / 2, y: b.top + b.height / 2, checked: e.getAttribute('aria-checked') };
+      })()`);
+      if (!at) throw new Error(`no menu item "${item}"`);
+      await reader.clickAt(at.x, at.y);
+      await reader.waitFor(`!document.querySelector('.rd-menu-list')`, { label: 'menu closed' });
+      await sleep(400);
+      return at.checked;
     };
     const waitRows = (count) =>
       reader.waitFor(`${SHADOW}.querySelectorAll('.st-history-item').length === ${count}`, {
@@ -168,6 +214,19 @@ export async function run() {
         'no image bytes: ' + JSON.stringify(thread).length,
       );
       expect(header.includes('History'), 'the popover has a History button: ' + header);
+      // Saved: the region is marked on the page, no longer as a pending selection.
+      const marks = await marksOn(2);
+      expect(
+        marks.outlines.length === 1 &&
+          !marks.outlines[0].pending &&
+          marks.outlines[0].id === thread.id &&
+          near(marks.outlines[0].w, 300, 4),
+        'the saved region keeps a thin outline: ' + JSON.stringify(marks.outlines),
+      );
+      expect(
+        marks.pins.length === 1 && marks.pins[0].id === thread.id,
+        'and gets a marker: ' + JSON.stringify(marks.pins),
+      );
       report.storedThread = thread;
       return { thread };
     });
@@ -297,6 +356,167 @@ export async function run() {
       },
     );
 
+    // ---------- marks ----------
+    let textThread = null;
+
+    await check(
+      'marks: a tint over the passage, an outline around the region, a marker in the right margin',
+      async () => {
+        await tidy();
+        textThread = (await storedThreads()).find((t) => t.kind === 'text');
+        await goToPage(reader, 1);
+        await sleep(600);
+        const one = await marksOn(1);
+        const line = await lineBox(1, textThread.quote);
+        const tint = one.tints[0];
+        const pin = one.pins[0];
+        const under = await hitAt(tint.x + tint.w / 2, tint.y + tint.h / 2);
+        await goToPage(reader, 2);
+        await sleep(600);
+        const two = await marksOn(2);
+        const outline = two.outlines[0];
+        const regionPin = two.pins[0];
+        const inside = await hitAt(outline.x + outline.w / 2, outline.y + outline.h / 2);
+        await reader.screenshot(resolve(shots, '51-threads-marks.png'));
+        expect(
+          one.tints.length === 1 && !tint.pending && tint.id === textThread.id,
+          'one tint for the one-line text thread: ' + JSON.stringify(one.tints),
+        );
+        expect(
+          near(tint.x, line.x, 3) && near(tint.y, line.y, 3) && near(tint.w, line.w, 5),
+          `the tint lies on the quoted line: ${JSON.stringify(tint)} against ${JSON.stringify(line)}`,
+        );
+        expect(/rgba\(255, 196, 0, 0\.3\)/.test(tint.colour), 'a translucent tint: ' + tint.colour);
+        expect(
+          one.overlayEvents === 'none' && !under.inMarks,
+          'the tint takes no pointer events: the text under it gets the mouse: ' +
+            JSON.stringify(under),
+        );
+        expect(!inside.inMarks, 'nor does the region outline');
+        expect(
+          pin.events === 'auto' && near(pin.w, 14, 1) && near(pin.h, 14, 1),
+          'the marker is the one clickable part',
+        );
+        expect(
+          one.page.right - pin.right < 30 && pin.right <= one.page.right,
+          `the marker is in the right margin of the page: ${pin.right} of ${one.page.right}`,
+        );
+        expect(near(pin.y, tint.y, 2), 'at the height of the first rect');
+        expect(
+          pin.title === 'What is this line about',
+          'hovering shows the first question: ' + pin.title,
+        );
+        expect(
+          regionPin.title === 'Explain: A first side answer about the page.',
+          'or "Explain" and how the answer begins: ' + regionPin.title,
+        );
+        expect(near(regionPin.y, outline.y, 2), 'the region marker is level with its outline');
+        return { tint, pin, outline, regionPin };
+      },
+    );
+
+    await check(
+      'marks stay on their text through zoom, a two-page layout and the theme',
+      async () => {
+        await tidy();
+        await goToPage(reader, 1);
+        await sleep(500);
+        const aligned = async (label) => {
+          const marks = await marksOn(1);
+          const line = await lineBox(1, textThread.quote);
+          const tint = marks.tints[0];
+          const pin = marks.pins[0];
+          if (!tint || !line || !pin) return { label, ok: false, why: 'missing' };
+          return {
+            label,
+            ok: near(tint.x, line.x, 3) && near(tint.y, line.y, 3) && near(tint.w, line.w, 6),
+            pinInMargin: marks.page.right - pin.right < 30 && pin.right <= marks.page.right,
+            width: Math.round(tint.w),
+            colour: tint.colour,
+          };
+        };
+        const start = await aligned('start');
+        await reader.key('=', { code: 'Equal', keyCode: 187, modifiers: 2 });
+        await sleep(900);
+        const zoomed = await aligned('zoomed in');
+        await reader.key('0', { code: 'Digit0', keyCode: 48, modifiers: 2 });
+        await sleep(900);
+        await menuChoose('Page layout', 'Two pages');
+        await sleep(600);
+        const spread = await aligned('two pages');
+        await menuChoose('Page layout', 'Single page');
+        await sleep(600);
+        await reader.send('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value: 'dark' }],
+        });
+        await sleep(600);
+        const dark = await aligned('dark');
+        await reader.screenshot(resolve(shots, '52-threads-marks-dark.png'));
+        await reader.send('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value: 'light' }],
+        });
+        await sleep(400);
+        const states = [start, zoomed, spread, dark];
+        expect(
+          states.every((s) => s.ok && s.pinInMargin),
+          'tint on its line and marker in the margin in every state: ' + JSON.stringify(states),
+        );
+        expect(zoomed.width > start.width, 'the tint grew with the zoom');
+        expect(spread.width < start.width, 'and shrank with the two-page layout');
+        expect(dark.colour !== start.colour, 'the tint has a colour of its own in dark');
+        return { states };
+      },
+    );
+
+    await check(
+      'a tint does not block selecting the text under it; markers at the same height stand side by side',
+      async () => {
+        await tidy();
+        await goToPage(reader, 1);
+        await sleep(500);
+        // The very line that is already tinted (line 3), selected again with the mouse.
+        const selection = await select(3);
+        await clickIn('.st-toolbar button', 'Explain');
+        await answered(1);
+        await sleep(300);
+        await tidy();
+        const marks = await marksOn(1);
+        const [a, b] = marks.pins;
+        expect(
+          selection.highlight === textThread.quote,
+          'the tinted line could be selected through its tint',
+        );
+        expect(marks.pins.length === 2, 'two threads on the line, two markers');
+        expect(
+          near(a.y, b.y, 1) && Math.abs(a.x - b.x) >= 14,
+          `side by side, not on top of each other: ${a.x} and ${b.x}`,
+        );
+        expect(
+          [a.column, b.column].sort().join(',') === '0,1',
+          'in neighbouring columns: ' + a.column + ', ' + b.column,
+        );
+        // Remove the second thread again so the later checks count two.
+        const extra = (await storedThreads()).find(
+          (t) => t.kind === 'text' && t.id !== textThread.id,
+        );
+        await clickIcon(reader);
+        await waitRows(3);
+        const del = await reader.evaluate(`(() => {
+          const button = ${SHADOW}.querySelector('.st-history-item .st-close');
+          const r = button.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`);
+        await reader.clickAt(del.x, del.y);
+        await waitRows(2);
+        const after = await marksOn(1);
+        expect(
+          after.pins.length === 1 && after.pins[0].id !== extra.id && after.tints.length === 1,
+          'deleting a thread removes its tint and its marker at once',
+        );
+        return { pins: marks.pins.map((p) => ({ x: p.x, y: p.y, column: p.column })) };
+      },
+    );
+
     // ---------- persistence ----------
     await check(
       'threads survive a reload and the document leaving the recent files; the file brings them back',
@@ -337,9 +557,138 @@ export async function run() {
     );
 
     await check(
+      'after the reload the marks are there; a marker reopens its thread there; a follow-up sends a rebuilt context',
+      async () => {
+        await tidy();
+        await goToPage(reader, 2);
+        await reader.waitFor(rendered(2), { label: 'page 2 painted', timeout: 15000 });
+        await sleep(600);
+        const marks = await marksOn(2);
+        const pin = marks.pins[0];
+        expect(
+          marks.outlines.length === 1 && marks.pins.length === 1 && pin.id === regionThread.id,
+          'the region is marked again after the reload: ' + JSON.stringify(marks.pins),
+        );
+        const before = calls.length;
+        await reader.clickAt(pin.x + pin.w / 2, pin.y + pin.h / 2);
+        await reader.waitFor(shown('.st-popover'), { label: 'popover from marker', timeout: 5000 });
+        await sleep(300);
+        const popover = await uiRect('.st-popover');
+        const header = (await uiText('.st-highlight'))[0];
+        const answers = await uiText('.st-answer');
+        const sentByOpening = calls.length - before;
+        await ask('Once more');
+        await answered(3);
+        const body = calls.at(-1).body;
+        const message = firstMessage(body);
+        const original = firstMessage(regionCall.body);
+        const [pageNow, pageThen, cropNow, cropThen] = [
+          await decode(message.images[0]),
+          await decode(original.images[0]),
+          await decode(message.content.at(-2)),
+          await decode(original.content.at(-2)),
+        ];
+        await sleep(300);
+        const stored = (await storedThreads()).find((t) => t.id === regionThread.id);
+        const below = popover.y - pin.bottom;
+        const above = pin.y - popover.bottom;
+        expect(
+          ((below >= 0 && below < 24) || (above >= 0 && above < 24)) &&
+            pin.x >= popover.x - 1 &&
+            pin.x <= popover.right,
+          `the popover is anchored at the marker: ${JSON.stringify(popover)} for ${JSON.stringify(pin)}`,
+        );
+        expect(
+          header === 'Region, page 2' && answers.length === 2 && sentByOpening === 0,
+          'the saved thread is shown as it was, and opening it sent nothing',
+        );
+        expect(
+          body.messages.length === 5 &&
+            body.messages[3].content === FOLLOW_UP.join('') &&
+            body.messages[4].content === 'Once more',
+          'the stored exchanges and the new question',
+        );
+        expect(
+          JSON.stringify(message.kinds) === JSON.stringify(original.kinds) &&
+            message.text === original.text &&
+            message.content[0].text === original.content[0].text &&
+            message.selection === original.selection,
+          'the context was built again from the open PDF: same layout, same document block',
+        );
+        expect(
+          pageNow.width === pageThen.width &&
+            pageNow.height === pageThen.height &&
+            cropNow.width === cropThen.width &&
+            cropNow.height === cropThen.height,
+          'page image and crop were rendered again at the same size',
+        );
+        expect(body.system === regionCall.body.system, 'the same system prompt');
+        expect(stored.exchanges.length === 3, 'the follow-up was saved to the same thread');
+        return {
+          popover,
+          pin: { x: pin.x, y: pin.y },
+          pageImageBytesIdentical: message.images[0].source.data === original.images[0].source.data,
+        };
+      },
+    );
+
+    await check(
+      'Show marks: off hides the saved marks, not the selection being asked about; remembered',
+      async () => {
+        await tidy();
+        await goToPage(reader, 1);
+        await sleep(600);
+        const on = await marksOn(1);
+        const wasChecked = await menuChoose('Page layout', 'Show marks');
+        const off = await marksOn(1);
+        const stored = await reader.evaluate(`localStorage.getItem('subthread.reader.showMarks')`);
+        await select(5);
+        const pending = await marksOn(1);
+        await tidy();
+        await reader.reload();
+        await mounted(reader);
+        await reader.waitFor(`!!document.querySelector('.rd-recent')`, {
+          label: 'empty state',
+          timeout: 15000,
+        });
+        await openByDrop(reader, scannedPdf);
+        await sleep(700);
+        const afterReload = await marksOn(1);
+        const checkedAfterReload = await menuChoose('Page layout', 'Show marks');
+        const back = await marksOn(1);
+        expect(on.tints.length === 1 && on.pins.length === 1, 'marks are shown by default');
+        expect(wasChecked === 'true', 'the menu item is checked while they are');
+        expect(
+          off.tints.length === 0 && off.pins.length === 0,
+          'switched off: no tint and no marker',
+        );
+        expect(stored === 'off', 'the choice is stored: ' + stored);
+        expect(
+          pending.tints.length === 1 && pending.tints[0].pending && pending.pins.length === 0,
+          'the selection being asked about is still tinted',
+        );
+        expect(
+          afterReload.tints.length === 0 && checkedAfterReload === 'false',
+          'still off after a reload',
+        );
+        expect(
+          back.tints.length === 1 && back.pins.length === 1,
+          'switched on: the marks are back',
+        );
+        return { stored };
+      },
+    );
+
+    await check(
       'Delete removes one thread, "Clear history for this document" the rest',
       async () => {
-        await reader.front();
+        await tidy();
+        await goToPage(reader, 2);
+        await reader.waitFor(rendered(2), { label: 'page 2 painted', timeout: 15000 });
+        await sleep(600);
+        const marked = await marksOn(2);
+        await clickIcon(reader);
+        await waitRows(2);
         const first = await reader.evaluate(`(() => {
           const button = ${SHADOW}.querySelector('.st-history-item .st-close');
           const b = button.getBoundingClientRect();
@@ -347,7 +696,17 @@ export async function run() {
         })()`);
         await reader.clickAt(first.x, first.y);
         await waitRows(1);
+        // No wait beyond the row going: the mark goes with the thread.
+        const unmarked = await marksOn(2);
         const afterDelete = await storedThreads();
+        expect(
+          marked.outlines.length === 1 && marked.pins.length === 1,
+          'the region was marked before',
+        );
+        expect(
+          unmarked.outlines.length === 0 && unmarked.pins.length === 0,
+          'deleting the thread removed its outline and its marker at once',
+        );
         await clickIn('.st-history-footer button', 'Clear history for this document');
         await reader.waitFor(shown('.st-empty'), { label: 'empty history', timeout: 5000 });
         const empty = (await uiText('.st-empty'))[0];
@@ -369,6 +728,8 @@ export async function run() {
     // ---------- options ----------
     await check('options page: the history count and Clear all cover reader threads', async () => {
       await tidy();
+      await goToPage(reader, 1);
+      await sleep(600);
       for (const line of [3, 5]) {
         await select(line);
         await clickIn('.st-toolbar button', 'Explain');

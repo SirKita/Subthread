@@ -31,6 +31,8 @@ interface Props<C extends SurfaceContext> {
   /** Present for selection-born popovers; absent when opened straight into history. */
   mode?: Mode;
   ctx?: C;
+  /** A saved thread to open with (a mark was clicked): shown as it was, ready for a follow-up. */
+  savedThread?: ThreadRecord<C>;
   /** null → fallback position: right edge of the viewport, vertically centered. */
   rect: AnchorRect | null;
   initialView?: View;
@@ -41,23 +43,27 @@ interface Props<C extends SurfaceContext> {
 
 export function Popover<C extends SurfaceContext>({
   surface,
-  mode: initialMode,
-  ctx: initialCtx,
+  mode: givenMode,
+  ctx: givenCtx,
+  savedThread,
   rect,
   initialView,
   onClose,
   onContext,
 }: Props<C>) {
+  // A saved thread brings its own context and mode; nothing is asked when it opens.
+  const initialCtx = savedThread?.ctx ?? givenCtx;
+  const initialMode = savedThread ? undefined : givenMode;
   const [view, setView] = useState<View>(initialView ?? 'thread');
-  const [mode, setMode] = useState<Mode>(initialMode ?? 'explain');
+  const [mode, setMode] = useState<Mode>(savedThread?.mode ?? initialMode ?? 'explain');
   const [ctx, setCtx] = useState<C | undefined>(initialCtx);
   const [anchor, setAnchor] = useState<AnchorRect | null>(rect);
   const [status, setStatus] = useState<Status>(() => {
-    if ((initialView ?? 'thread') === 'history' || !initialCtx) return 'done';
+    if ((initialView ?? 'thread') === 'history' || !initialCtx || savedThread) return 'done';
     return initialMode === 'ask' ? 'input' : 'waiting';
   });
   // The side thread: completed exchanges plus (while streaming) the pending one.
-  const [thread, setThread] = useState<SideExchange[]>([]);
+  const [thread, setThread] = useState<SideExchange[]>(savedThread?.exchanges ?? []);
   const [error, setError] = useState<StreamError | null>(null);
   // True between a "searching" event and the next text delta (or done/error).
   const [searching, setSearching] = useState(false);
@@ -72,8 +78,8 @@ export function Popover<C extends SurfaceContext>({
   const startTokenRef = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const threadIdRef = useRef<string>(crypto.randomUUID());
-  const createdAtRef = useRef<number>(Date.now());
+  const threadIdRef = useRef<string>(savedThread?.id ?? crypto.randomUUID());
+  const createdAtRef = useRef<number>(savedThread?.createdAt ?? Date.now());
   const streamedRef = useRef(false); // persist only threads that actually streamed here
   const [, bumpReposition] = useState(0);
   // Dragging: once dragged, dragPos (fixed top/left) wins over the anchor.

@@ -524,5 +524,14 @@
   "readerHistoryEmpty": {
     "message": "No side questions about this document yet.",
     "description": "Shown in the history view of the PDF reader's popover when the open document has no saved side questions."
+  },
+
+  "readerMarkExplain": {
+    "message": "Explain: $1",
+    "description": "Tooltip of a margin marker in the PDF reader for a saved side question that was started with Explain (no question was typed). $1 is the first few words of the answer."
+  },
+  "readerShowMarks": {
+    "message": "Show marks",
+    "description": "Checkable item in the PDF reader's page layout menu. When on, saved side questions are marked on the pages (a tint over the passage, a small marker in the margin)."
   }
 }

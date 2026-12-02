@@ -7,6 +7,7 @@ import { App } from './App';
 import { createUiController } from './controller';
 import { HOST_TAG } from './dom';
 import styles from './styles.css?inline';
+import type { ThreadRecord } from '../lib/history/surface-history';
 import type { Surface, SurfaceContext } from './surface';
 import type { AnchorRect } from './types';
 
@@ -20,6 +21,8 @@ export interface MountedUi<C extends SurfaceContext = SurfaceContext> {
    * with the toolbar anchored at `rect`, as if `ctx` had just been selected there.
    */
   select(ctx: C, rect: AnchorRect): void;
+  /** Open a saved thread in the popover, anchored at `rect` (the mark that was clicked). */
+  openThread(thread: ThreadRecord<C>, rect: AnchorRect): void;
   /** Force light or dark (the reader's own theme), or pass null to follow the OS. */
   setTheme(theme: ForcedTheme): void;
   /**
@@ -57,6 +60,7 @@ export function mountUi<C extends SurfaceContext>(
   return {
     host,
     select: (ctx, rect) => controller.send({ type: 'select', ctx, rect }),
+    openThread: (thread, rect) => controller.send({ type: 'open-thread', thread, rect }),
     setTheme,
     reset() {
       generation++;

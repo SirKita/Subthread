@@ -36,6 +36,9 @@ interface Props {
   /** The crosshair mode of "Select region" is on. */
   regionMode: boolean;
   onRegion: () => void;
+  /** Saved side questions are marked on the pages. */
+  showMarks: boolean;
+  onShowMarks: () => void;
   onOpen: () => void;
   onSettings: () => void;
   /** A menu choice or page entry is finished: give the keyboard back to the document. */
@@ -161,6 +164,16 @@ export function Toolbar(props: Props) {
             props.onSpread(spread);
             props.onDone();
           }}
+          checks={[
+            {
+              label: t('readerShowMarks'),
+              checked: props.showMarks,
+              onToggle: () => {
+                props.onShowMarks();
+                props.onDone();
+              },
+            },
+          ]}
         >
           <Layout double={!!status && status.spread !== 'single'} />
           <CaretDown />

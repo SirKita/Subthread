@@ -24,7 +24,9 @@ type ToolbarProps = Parameters<typeof Toolbar>[0];
 
 /** Only the data props can be overridden, so every callback stays a typed mock. */
 function toolbarProps(
-  overrides: Partial<Pick<ToolbarProps, 'docName' | 'status' | 'theme' | 'regionMode'>> = {},
+  overrides: Partial<
+    Pick<ToolbarProps, 'docName' | 'status' | 'theme' | 'regionMode' | 'showMarks'>
+  > = {},
 ) {
   return {
     docName: 'paper.pdf',
@@ -39,6 +41,8 @@ function toolbarProps(
     onTheme: vi.fn(),
     regionMode: false,
     onRegion: vi.fn(),
+    showMarks: true,
+    onShowMarks: vi.fn(),
     onOpen: vi.fn(),
     onSettings: vi.fn(),
     onDone: vi.fn(),
@@ -182,6 +186,28 @@ describe('reader Toolbar', () => {
     ]);
     await click(items[2]!);
     expect(props.onSpread).toHaveBeenCalledExactlyOnceWith('cover');
+  });
+
+  it('view menu: Show marks is a switch under the layouts, checked while marks are shown', async () => {
+    const props = toolbarProps();
+    const ui = await mountLight(h(Toolbar, props));
+    await click(button(ui.root, 'Page layout'));
+    const checks = [...ui.root.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')];
+    expect(checks.map((item) => item.textContent?.replace('✓', '').trim())).toEqual(['Show marks']);
+    expect(checks[0]!.getAttribute('aria-checked')).toBe('true');
+    expect(checks[0]!.textContent).toContain('✓');
+    expect(checks[0]!.classList.contains('rd-separated')).toBe(true);
+    await click(checks[0]!);
+    expect(props.onShowMarks).toHaveBeenCalledTimes(1);
+    expect(props.onSpread).not.toHaveBeenCalled();
+    // Choosing closes the menu, like every other item.
+    expect(ui.root.querySelector('.rd-menu-list')).toBeNull();
+
+    const off = await mountLight(h(Toolbar, toolbarProps({ showMarks: false })));
+    await click(button(off.root, 'Page layout'));
+    const unchecked = off.root.querySelector<HTMLElement>('[role="menuitemcheckbox"]')!;
+    expect(unchecked.getAttribute('aria-checked')).toBe('false');
+    expect(unchecked.textContent).not.toContain('✓');
   });
 
   it('a menu closes on Escape wherever the focus is', async () => {

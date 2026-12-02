@@ -572,7 +572,7 @@ export async function run() {
       async () => {
         await tidy();
         const tints = () =>
-          reader.evaluate(`[...document.querySelectorAll('.rd-marks .rd-mark-tint')].map((e) => {
+          reader.evaluate(`[...document.querySelectorAll('.rd-marks .rd-mark-tint[data-pending="true"]')].map((e) => {
             const b = e.getBoundingClientRect();
             const style = getComputedStyle(e);
             return { pending: e.dataset.pending === 'true', page: Number(e.closest('.page').dataset.pageNumber), x: b.left, y: b.top, w: b.width, h: b.height, colour: style.backgroundColor, events: getComputedStyle(e.parentElement).pointerEvents };
@@ -597,7 +597,8 @@ export async function run() {
         });
         await sleep(200);
         const after = await tints();
-        expect(before.length === 0, 'no tint before anything is selected');
+        // Saved threads keep their own tints; this is about the selection being asked about.
+        expect(before.length === 0, 'no pending tint before anything is selected');
         expect(
           atToolbar.length === 1 && atToolbar[0].pending && atToolbar[0].page === 1,
           'one pending tint on the page once the toolbar shows: ' + JSON.stringify(atToolbar),

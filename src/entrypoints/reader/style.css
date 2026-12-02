@@ -570,3 +570,33 @@ body {
   background: var(--rd-accent-soft);
   pointer-events: none;
 }
+
+/* The marker of a saved thread, in the right margin of its page at the height of the passage.
+   The only part of a mark that answers the mouse. Markers at the same height stand side by
+   side: each column is one marker and a gap further into the page. */
+.rd-mark-pin {
+  position: absolute;
+  right: calc(5px + var(--rd-pin-column, 0) * 18px);
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1.5px solid var(--rd-surface);
+  /* A speech bubble: three round corners and a pointed one. */
+  border-radius: 5px 5px 5px 1px;
+  background: var(--rd-mark-line);
+  box-shadow: 0 0 0 1px var(--rd-border);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.rd-mark-pin[data-kind='region'] {
+  border-radius: 3px;
+}
+
+.rd-mark-pin:hover,
+.rd-mark-pin:focus-visible {
+  background: var(--rd-accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--rd-accent-soft);
+}

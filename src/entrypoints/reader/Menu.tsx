@@ -8,6 +8,13 @@ export interface MenuItem<T> {
   separated?: boolean;
 }
 
+/** A switch at the end of a menu: on or off, independent of the choice above it. */
+export interface MenuCheck {
+  label: string;
+  checked: boolean;
+  onToggle: () => void;
+}
+
 interface Props<T> {
   /** Tooltip and accessible name of the button. */
   label: string;
@@ -20,6 +27,8 @@ interface Props<T> {
   /** Extra class on the button (a text button is wider than an icon button). */
   buttonClass?: string;
   onSelect: (value: T) => void;
+  /** Switches listed under the choices, after a separator. */
+  checks?: ReadonlyArray<MenuCheck>;
 }
 
 /** A toolbar button that opens a small list of choices, one of which may be checked. */
@@ -31,6 +40,7 @@ export function Menu<T extends string | number>({
   disabled,
   buttonClass,
   onSelect,
+  checks,
 }: Props<T>) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -141,6 +151,24 @@ export function Menu<T extends string | number>({
                 {item.value === selected ? '✓' : ''}
               </span>
               {item.label}
+            </button>
+          ))}
+          {checks?.map((check, index) => (
+            <button
+              key={check.label}
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={check.checked}
+              class={`rd-menu-item${index === 0 ? ' rd-separated' : ''}`}
+              onClick={() => {
+                close();
+                check.onToggle();
+              }}
+            >
+              <span class="rd-menu-check" aria-hidden="true">
+                {check.checked ? '✓' : ''}
+              </span>
+              {check.label}
             </button>
           ))}
         </div>
