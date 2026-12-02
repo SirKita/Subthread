@@ -30,13 +30,16 @@ off screen. Run them before tagging a phase that touches the reader or the share
 | `harness.mjs`     | Paths, Chrome lookup, the `check` / `skip` / `expect` runner                 |
 | `cdp.mjs`         | Chrome DevTools Protocol driver over a pipe: launch, pages, input, network   |
 | `reader-page.mjs` | Driving the reader page: open by drop, select a line, click by text or title |
+| `reader-ui.mjs`   | Driving the shared toolbar and popover in the reader; the fake API stream    |
 | `reader.mjs`      | The PDF reader as a plain reader                                             |
 | `claude.mjs`      | The claude.ai UI on a stand-in page: its colours against a stored baseline   |
-| `ask.mjs`         | Side questions in the reader: the request body, follow-ups, theme, network   |
+| `ask.mjs`         | Side questions in the reader: request body, follow-ups, regions, theme       |
+| `threads.mjs`     | Saved threads in the reader: history, marks, reload, toolbar icon, options   |
 
-The `ask` suite answers every call to `api.anthropic.com` itself (`interceptApi` in `cdp.mjs`)
-and asserts on the request bodies it captured. It writes the first Explain request, with image
-data elided and page text shortened, to `.output/chrome-check/ask-request.json`.
+The `ask` and `threads` suites answer every call to `api.anthropic.com` themselves
+(`interceptApi` in `cdp.mjs`) and assert on the request bodies they captured. `ask` writes two
+of them, with image data elided and page text shortened, to `.output/chrome-check/`:
+`ask-request.json` (a text Explain) and `ask-region-request.json` (a region Explain).
 
 `claude-colours.json` is that baseline: the computed colours of every part of the toolbar and
 popover, in light and in dark, including hover states. A change to `src/ui/styles.css` that is
@@ -83,6 +86,9 @@ Three checks need PDFs that are not ours to commit. Put them in `tests/chrome/sa
   new selection. Clear the selection before selecting the same line again.
 - **Chrome reports an intercepted request twice** in the network log (as sent, then as answered
   by the script). Count request ids, not events.
+- **The shared UI looks at the selection 100 ms after every mouse release**, including the
+  release of a click on a toolbar button. A check that acts faster than a person does can run
+  into that timer; it is how the race with a quickly drawn region was found.
 - **A click lands where the element is, also when that is below the fold.** `clickText` scrolls
   its target into view first; the options page grew past the window once.
 - If a run seems to hang for hours, check the timestamps: a laptop that went to sleep looks

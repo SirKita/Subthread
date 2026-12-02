@@ -11,8 +11,8 @@ follow-ups stay in the popover and threads are saved to a local, per-conversatio
 
 Since 1.2.0 it also has a PDF reader page (`reader.html`, pdf.js): open, render, navigate, zoom,
 remember, recents, dark mode, two-page. Since 1.3.0 a text selection there gets the same
-Explain/Ask toolbar and popover, with a window of pages around the highlight as context. Not there
-yet: saved threads, history, box-select, margin markers (Phase 8b).
+Explain/Ask toolbar and popover, with pages around the highlight as context. Since 1.4.0 a region
+can be drawn on a page, threads are saved per document and marked on the pages. Phase 9: search.
 
 ## Hard constraints (never change these)
 
@@ -47,11 +47,11 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
   recents, theme, page-wide keys, wheel and drop, mounting the shared UI), `Toolbar.tsx`,
   `Menu.tsx`, `EmptyState.tsx`.
 - `src/lib/reader/` — `pdf.ts` (the only `getDocument`), `viewer.ts` (`ReaderViewer` over pdf.js),
-  `db.ts` (IndexedDB records), `doc-id.ts`, `view-state.ts`, `zoom.ts`, `theme.ts`, `files.ts`
-  (picker, drop, handles), `errors.ts`, `relative-time.ts`. Side questions: `selection.ts`
-  (selection → `DocumentContext`), `page-window.ts`, `page-text.ts`, `page-image.ts`,
-  `context-plan.ts` (image limit, token ceiling), `document-context.ts` (`assembleContext`),
-  `document-surface.ts` (the reader's `Surface`).
+  `db.ts` (IndexedDB: documents, page text, threads), `doc-id.ts`, `view-state.ts`, `zoom.ts`,
+  `theme.ts`, `files.ts` (picker, drop, handles), `errors.ts`. Side questions: `selection.ts`,
+  `region.ts`, `region-select.ts`, `page-window.ts`, `page-text.ts`, `page-image.ts`,
+  `page-image-cache.ts`, `context-plan.ts`, `document-context.ts` (`assembleContext`),
+  `document-surface.ts`, `document-history.ts`, `marks.ts`, `marks-layer.ts`, `thread-marks.ts`.
 - `src/lib/api/` — `claude-client.ts` (fetch + SSE stream, `Block` content, web search tool,
   citations → sources), `sse.ts` (parser), `errors.ts` (`ApiError` kinds), `prompts.ts` (chat
   system/user prompts, `buildRequest`), `document-prompts.ts` (PDF prompts and request layout).
@@ -63,15 +63,17 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
   `readerContext`) and context levels. `src/lib/history/` — `store.ts` (saved threads, 50 per
   conversation, 300 total, eviction when storage is full), `surface-history.ts` (`SurfaceHistory`:
   what a surface with a history provides), `chat-history.ts` (the claude.ai one, over `store.ts`).
+  `src/lib/relative-time.ts` — "3h ago", one wording for every list.
 - `src/lib/brand.ts` — product name; `_locales/en` `appName`/`appDescription` must match (tested).
 - `src/ui/` — `surface.ts` (`Surface`, the one page-specific input), `App.tsx` (selection → toolbar
   → popover orchestration), `Toolbar.tsx`, `Popover.tsx` (streaming, follow-ups, sources line, drag,
   history view), `HistoryList.tsx`, `sources.ts`, `input-guard.ts`, `dom.ts` (shadow-DOM event
-  helpers), `position.ts`, `styles.css`, `mount.ts` (`mountUi`, for pages of the extension).
+  helpers), `position.ts`, `styles.css`, `mount.ts` (`mountUi`, for pages of the extension),
+  `controller.ts` (commands from the hosting page).
 - `tests/` — `setup.ts` (in-memory `chrome` fake for Vitest), `quota.ts` (storage quota and
   failed-write fakes), `ui-harness.ts` (fake surface and fake stream for the component tests, which
   run on happy-dom with `preact/test-utils`); `*.test.ts` files sit beside modules.
-- `tests/chrome/` — real-Chrome suites over CDP (`reader`, `claude`, `ask`), run by
+- `tests/chrome/` — real-Chrome suites over CDP (`reader`, `claude`, `ask`, `threads`), run by
   `pnpm check:chrome`, not part of `pnpm check`. Its `README.md` lists what cost a debugging round.
 - `docs/dom-docs/` — real claude.ai DOM structure dumps (2026-10-21). Ground truth for every
   selector in `claude-ai.ts`: recalibrate from a fresh dump, never from guesses.
@@ -125,14 +127,20 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
   existing adapter, `buildRequest`, `conversationIdFromPathname` and `chatHistory`.
   `Surface<C>` is generic over its context (anything with a `highlight: string`): `adapter`,
   `buildRequest(ctx, mode, question, config, sideThread)`, `historySourceId()`, `inputGuard`, and
-  optionally `history`, `onViewChange`, `onAnswer`. `buildRequest` may return a Promise: the popover
-  shows the waiting state while it resolves and the `errorPrepareRequest` state if it rejects, and
-  drops a request that was built after the popover closed. The result may carry a `notice`, shown
-  as one muted line. Without `history` (`SurfaceHistory`; `chat-history.ts` for claude.ai) there is
-  no History button, nothing is saved and `App` does not listen for `open-history`. `onViewChange`
-  lets a surface say its page moved, which removes the toolbar; `onAnswer` receives the usage of
-  each answer. With `inputGuard: false` no guard is installed and the popover handles Enter
-  (submit) and Escape (close) on its own elements.
+  optionally `history`, `canOpenHistory`, `onViewChange`, `onAnswer`, `onActiveContext`,
+  `readerButton`. `buildRequest` may return a Promise: the popover shows the waiting state while
+  it resolves and the `errorPrepareRequest` state if it rejects, and drops a request that was
+  built after the popover closed. The result may carry a `notice`, shown as one muted line.
+  Without `history` (`SurfaceHistory`; `chat-history.ts` for claude.ai) there is no History
+  button, nothing is saved and `App` does not listen for `open-history`; a history may add a row
+  tag, its own wording and `reveal` (the reader scrolls to the thread). `onViewChange` lets a
+  surface say its page moved, which removes the toolbar; `onAnswer` receives the usage of each
+  answer; `onActiveContext` is told what the toolbar or popover is about. With `inputGuard: false`
+  no guard is installed and the popover handles Enter (submit) and Escape (close) itself.
+- **The hosting page can command the UI (`controller.ts`, through `mountUi`).** `select` shows the
+  toolbar for a context no text selection produced (a drawn region), `openThread` opens a saved
+  thread at its mark. Such a toolbar is `fromSelection: false`: the selection check that follows
+  every mouse release by 100 ms (also the click that started the drawing) must not clear it.
 - **`closest()` order in `findRow`.** `[data-transcript-row]` is an inner wrapper nested inside
   the real `[data-testid="transcript-row"]`. Try the primary selector on the whole ancestor chain
   before any fallback; interleaving per ancestor matches the inner wrapper and loses `data-index`.
@@ -167,7 +175,7 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
 - **CSP `'wasm-unsafe-eval'` on extension pages.** pdf.js decodes JPEG 2000, JBIG2 and ICC colour
   with bundled WebAssembly; the default CSP forces its JavaScript decoders (a JPEG 2000 page: 10.3 s
   instead of 1.5 s). Not a permission, no remote code; no other manifest key changes for the reader.
-- **Reader data is one IndexedDB store (`db.ts`), no `unlimitedStorage`.** At most 20 records, oldest
+- **Reader data is one IndexedDB database (`db.ts`), no `unlimitedStorage`.** 20 documents, oldest
   `lastOpened` evicted: `{ docId, name, size, pageCount, lastOpened, view, handle? }`. `docId` is the
   SHA-256 of the file bytes, because pdf.js's fingerprint can repeat across edited copies. The tab
   keeps its `docId` in the URL fragment so a reload finds its document.
@@ -198,11 +206,11 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
   with the same tag (`dom.ts` recognises our UI by it) and the stylesheet as `styles.css?inline`;
   WXT's shadow-root helper is for content scripts. `setTheme` forces the reader's theme, `reset()`
   remounts `App` when another document opens. Vitest needs `css.include` for the inline import.
-- **The reader is a surface without history (`document-surface.ts`).** `historySourceId()` is
-  undefined and `inputGuard` is false. The reader's page-wide key and wheel handlers still
-  `preventDefault` their shortcuts but do nothing while the event comes from our UI, so typing a
-  question never zooms, scrolls or opens the file picker. Nothing is read from the PDF or sent
-  until Explain is clicked or a question is submitted.
+- **The reader's surface (`document-surface.ts`).** Its history is that of the open document
+  (`historySourceId()` is the docId) and `inputGuard` is false. The reader's page-wide key and
+  wheel handlers still `preventDefault` their shortcuts but do nothing while the event comes from
+  our UI, so typing a question never zooms, scrolls or opens the file picker. Nothing is read
+  from the PDF or sent until Explain is clicked or a question is submitted.
 - **What a PDF question carries (`page-window.ts`, `context-plan.ts`, `document-context.ts`).**
   `readerContext` indexes the stops 1, 3, 5, 10, 20 pages and whole document (default 5 pages). A
   window of N pages has `max(1, floor((N−1)/3))` pages after the current one and the rest before;
@@ -212,29 +220,49 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
   first; a scanned page beyond that is listed as omitted. Ceiling: 90,000 estimated input tokens
   (text at chars/3.5, an image at `ceil(w/28) × ceil(h/28)`), because Haiku 5.5 input costs five
   times more once the whole prompt passes 100,000 tokens; over it the farthest pages are dropped,
-  never the current page or the highlight. Whole document only when all of it fits both limits,
-  otherwise the 20-page window plus the notice line.
-- **Page text is cached per `(docId, page)`** in a second IndexedDB store (`pageText`, with
-  `hasText`; `DB_VERSION` 2), written only for a stored document and removed with it. Text is
-  extracted only for the pages a request needs; the whole-document check stops reading as soon as
-  the document cannot fit.
-- **Document request layout and caching (`document-prompts.ts`).** First user message: each page
-  image preceded by a one-line label (current page first, then scanned pages in page order), then
-  one text block with `<document>`, the `<page>` entries, `<highlight page>` and the instruction.
-  That last block carries the only `cache_control`: it ends the part that stays identical for the
-  life of a popover. The surface assembles the pages once per selection (a `WeakMap` keyed by the
-  context object), so every follow-up resends that message byte for byte and reads it from the
-  prompt cache instead of paying for the pages again. Known limit: a follow-up after Explain
-  switches to the Ask system prompt, as on claude.ai, and the system prompt comes before the
-  messages in the cache prefix, so that first follow-up writes a new entry; later ones read it.
-  The chat prompts are untouched; the two web-search sentences are one shared constant
-  (`GROUNDING_SEARCH`) with the same on/off rule.
+  never the current page. "Nearest" and "farthest" are by `pageDistance`: a page after the
+  current one counts twice as far as one before it. Whole document: pages are read outward in
+  that order and the first that does not fit ends it, so a long book costs the pages sent plus
+  one, never its whole text; the notice names the range. The selection is budgeted as a fixed
+  reserve, not its real size, so the pages chosen at the ceiling do not vary with the selection.
+- **Page text is cached per `(docId, page)`** in the `pageText` store (with `hasText`), written
+  only for a stored document and removed with it, and extracted only for pages a request needs.
+- **Document request layout and caching (`document-prompts.ts`).** One system prompt for Explain,
+  Ask and follow-ups: the system prompt precedes the messages in the cache prefix, so a prompt
+  that changed with the mode made the first follow-up pay for the pages again (1.3.0). First user
+  message: labelled page images (current page first, then scanned pages in page order), the
+  `<document>` text block with cache breakpoint 1, then the selection part (`<highlight page>`,
+  or label, crop and `<selection kind="region">`) with the instruction, ending in breakpoint 2.
+  Breakpoint 1 serves a second question on the same page: the pages do not depend on the
+  selection, and rendered page images are kept in a small in-memory cache because an image
+  encoded again need not come out identical. Breakpoint 2 serves follow-ups: the surface prepares
+  a selection once (a `WeakMap` keyed by the context object) and resends that message byte for
+  byte. The chat prompts are untouched; the search sentences are the shared `GROUNDING_SEARCH`.
+- **Region select (`region.ts`, `region-select.ts`).** While the crosshair mode is on, the module
+  owns the mouse over the pages: it listens at window capture and stops the events, so no text
+  selection starts, no link is followed and the shared UI does not take the release for the end
+  of a selection. The region is one rect in PDF points, sent as a picture rendered from the PDF,
+  not the screen (long edge up to 1568 px, at most 4 px per point), as one of the 20 images.
+- **Threads are stored as references (`db.ts`, `document-history.ts`).** Per docId: page, kind,
+  rects, the quote of a text selection (a region has only a label, never stored or sent) and the
+  exchanges with sources. Never page text or image bytes: a reopened thread builds its context
+  again from the open PDF. 500 per document, least recently updated evicted. Threads belong to
+  the file's content, not to its recent-files record: removing or evicting the record keeps them.
+- **Marks are the saved threads, drawn (`marks.ts`, `marks-layer.ts`, `thread-marks.ts`).** No
+  store of their own. One overlay per page, children in percentages of the page box, so zoom,
+  layout and theme need no recalculation. pdf.js empties a page element when it redraws it, so a
+  `MutationObserver` puts the overlay straight back. Only the margin markers take pointer events;
+  markers closer than 3% of the page height get separate columns. A selection being asked about
+  is "pending" until its thread is saved. "Show marks" is in the reader page's `localStorage`, a
+  display preference kept out of `settings` so `get-config` and its tests did not change.
+- **Toolbar icon on a reader tab.** `tabs.sendMessage` reaches a page of ours in that tab, so the
+  shared `App` gets `open-history` there; `canOpenHistory` refuses while no document is open, and
+  `handleActionClick` opens no second reader for a tab with the reader's URL (visible to us).
 - **Reader logging is counters only.** After each answer the reader calls `console.debug` with
   input, output, cache read, cache write, image count and pages included. Never text.
 - **Real-Chrome checks (`tests/chrome/`).** `pnpm check:chrome` builds, then drives the unpacked
-  build over CDP: the reader, a stand-in claude.ai page, and side questions in the reader with
-  `api.anthropic.com` intercepted in the service worker and answered by a canned stream (no key,
-  no network). Kept out of `pnpm check` because it needs Chrome and takes minutes.
+  build over CDP, with `api.anthropic.com` intercepted in the service worker and answered by a
+  canned stream (no key, no network). Not in `pnpm check`: it needs Chrome and takes minutes.
 
 ## Workflow
 
@@ -249,7 +277,7 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
   may lag behind it (missing keys fall back to English; the reader is English only) but must not
   carry a key English lacks; `i18n.test.ts` checks that and placeholders. Prompts in `prompts.ts`
   and `document-prompts.ts` are not UI strings and stay English.
-- Git tags `phase-0` … `phase-8a` mark accepted states. A tag may be moved only for a hotfix to
+- Git tags `phase-0` … `phase-8b` mark accepted states. A tag may be moved only for a hotfix to
   that same phase before the next phase starts; after that it is frozen.
 - `pnpm check:chrome` must pass before tagging a phase that touches the reader or the shared UI.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
@@ -265,8 +293,7 @@ yet: saved threads, history, box-select, margin markers (Phase 8b).
 - Passive row cache for the virtualized transcript: backlog, not planned.
 - storage.local is readable by content scripts; key isolation is by code path. Hardening: route
   history through the background and set the access level to trusted contexts.
-- Reader: saved threads, history, box-select and margin markers (Phase 8b); the toolbar icon on a
-  reader tab and the popover's PDF reader button open another reader tab; password-protected PDFs,
-  search and outline (Phase 9); touch pinch. `docs/PRIVACY.md` and `docs/STORE_LISTING.md` do not
-  cover the reader yet, including that page text and page images go to the API with a question
-  (1.3.0 is not for the store).
+- Reader: password-protected PDFs, search and outline (Phase 9); touch pinch; region select is
+  mouse only; threads are capped per document (500), not across documents. `docs/PRIVACY.md` and
+  `docs/STORE_LISTING.md` do not cover the reader yet, including that page text and page images
+  go to the API with a question (1.4.0 is not for the store).

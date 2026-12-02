@@ -5,8 +5,10 @@ with **Explain** / **Ask**, and stream the answer into a small popover — a sub
 main conversation, without touching it. Follow-ups continue in the same popover, and threads are
 saved to a local history per conversation. Answers use your own Anthropic API key (BYOK).
 
-It also carries a PDF reader page of its own. Since 1.3.0 the same Explain / Ask works on text
-you select in a PDF, with the pages around your highlight as context.
+It also carries a PDF reader page of its own. The same Explain / Ask works there on text you
+select in a PDF and, since 1.4.0, on a region you draw on a page (a figure, a table, a scan), with
+the pages around it as context. Side questions about a PDF are saved per document and marked on
+its pages.
 
 ## Prerequisites
 
@@ -57,7 +59,8 @@ The extension's sole network destination is `https://api.anthropic.com`.
 
 Select text in a Claude response on claude.ai → **Explain** streams immediately, **Ask** takes a
 question first. Ask follow-ups in the same popover. On a claude.ai tab the toolbar icon (or the ☰
-button in the popover) opens the saved history for the current conversation.
+button in the popover) opens the saved history for the current conversation. On a PDF reader tab
+it opens the history of the open document.
 
 Answers may search the web when the question needs current or verifiable specifics (Anthropic's
 server-side web search, at most three searches per answer, about a cent each on your key); the
@@ -70,22 +73,38 @@ text) for selector calibration; set `DEBUG = true` in `src/entrypoints/claude.co
 
 ## PDF reader
 
-Open it with the toolbar icon on any tab that is not claude.ai, with **Open PDF reader** on the
-settings page, or with the page button in the popover header. It opens in a new tab.
+Open it with the toolbar icon on any tab that is neither claude.ai nor the reader itself, with
+**Open PDF reader** on the settings page, or with the page button in the popover header on
+claude.ai. It opens in a new tab.
 
 - **Opening:** drop a PDF anywhere on the page, or use **Open PDF** (`Ctrl/Cmd+O`). The file is read
   from your disk: pdf.js and everything it needs (fonts, character maps, image decoders) ship
   inside the extension. Opening and reading a PDF sends nothing anywhere.
-- **Side questions (1.3.0):** select text on a page and choose **Explain** or **Ask**, as on
-  claude.ai. The answer streams into a popover next to the selection, follow-ups stay in it, and
-  the popover follows the reader's theme. Only when you click Explain or submit a question, the
-  extension sends this to the Anthropic API with your key: your highlight, a picture of the page
-  you are on, and the text of the pages around it. A page without a text layer (a scan) is sent
-  as a picture instead, at most 20 pictures per question. **PDF context** in the settings sets how
-  many pages go along: 1, 3, 5 (default), 10, 20, or the whole document when it is small enough;
-  a document that is too large falls back to 20 pages and the popover says so. A page picture
-  costs about 2,200 to 2,500 input tokens. Follow-ups in the same popover resend the same pages
-  unchanged, so the API can serve them from its prompt cache at a reduced price.
+- **Side questions:** select text on a page and choose **Explain** or **Ask**, as on claude.ai.
+  The answer streams into a popover next to the selection, follow-ups stay in it, and the popover
+  follows the reader's theme. The passage stays tinted while you ask.
+- **Regions (1.4.0):** for a figure, a table, an equation or a scanned page, press **Select
+  region** in the toolbar and drag a rectangle on a page; Explain / Ask appear next to the box.
+  Escape leaves the mode. The region is sent as a picture rendered from the PDF itself, so it is
+  sharp whatever the zoom.
+- **What is sent, and when:** only when you click Explain or submit a question, the extension
+  sends this to the Anthropic API with your key: your highlight (or the picture of your region),
+  a picture of the page you are on, and the text of the pages around it. A page without a text
+  layer (a scan) is sent as a picture instead, at most 20 pictures per question. **PDF context**
+  in the settings sets how many pages go along: 1, 3, 5 (default), 10, 20, or the whole document.
+  A document too large to send whole goes as many nearby pages as fit, more of them before your
+  page than after it, and the popover says which pages were used. A page picture costs about
+  2,200 to 2,500 input tokens. Follow-ups, and further questions on the same page, resend the
+  same pages unchanged, so the API can serve them from its prompt cache at a reduced price.
+- **History and marks (1.4.0):** side questions are saved per document, on this device. What is
+  stored is a reference (the page, the place on it, your quote, the questions and answers), never
+  page text or pictures. The ☰ button in the popover, or the toolbar icon on a reader tab, lists
+  the threads of the open document with their page; opening one scrolls to it, and a follow-up
+  builds its context again from the PDF. Saved passages are tinted on the page, saved regions
+  outlined, and each thread has a small marker in the right margin: hover for the question,
+  click to reopen. **Show marks** in the layout menu hides them. Threads stay when a file leaves
+  the recent files and come back when the same file is opened again. The history count and
+  **Clear all history** on the settings page cover these threads too.
 - **Reading:** continuous scroll, selectable text, working links (links that leave the document
   open in a new tab). Page field with previous and next, zoom buttons and a zoom menu (Automatic,
   Fit width, Fit page, 50% to 300%), and a layout menu (single page, two pages, two pages with the
@@ -99,14 +118,11 @@ settings page, or with the page button in the popover header. It opens in a new 
   reopened, or after the tab is reloaded.
 - **Theme:** the toolbar button switches between following the system, light and dark.
 
-Known limitations in 1.3.0:
+Known limitations in 1.4.0:
 
-- Side questions in the reader are not saved yet: closing the popover discards the thread, and
-  there is no history in the reader. Only selected text can be asked about, not a region of a
-  page.
-- On a reader tab the toolbar icon, and the page button in the popover header, open another
-  reader tab.
-
+- A region is drawn with the mouse; there is no keyboard or touch way to draw one yet.
+- Threads are tied to the exact file: an edited or re-saved copy of a PDF is a different document
+  and starts with an empty history.
 - Dark mode darkens a page by inverting it, so photos and figures are inverted too, and text edges
   can show faint colour fringes on some displays.
 - Password-protected PDFs are not supported yet. Forms cannot be filled in and annotations cannot
