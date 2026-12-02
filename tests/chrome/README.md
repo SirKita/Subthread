@@ -24,22 +24,33 @@ off screen. Run them before tagging a phase that touches the reader or the share
 
 ## Files
 
-| File              | What it is                                                                   |
-| ----------------- | ---------------------------------------------------------------------------- |
-| `run.mjs`         | Entry point. Runs the suites, prints one line per check, writes the report   |
-| `harness.mjs`     | Paths, Chrome lookup, the `check` / `skip` / `expect` runner                 |
-| `cdp.mjs`         | Chrome DevTools Protocol driver over a pipe: launch, pages, input, network   |
-| `reader-page.mjs` | Driving the reader page: open by drop, select a line, click by text or title |
-| `reader-ui.mjs`   | Driving the shared toolbar and popover in the reader; the fake API stream    |
-| `reader.mjs`      | The PDF reader as a plain reader                                             |
-| `claude.mjs`      | The claude.ai UI on a stand-in page: its colours against a stored baseline   |
-| `ask.mjs`         | Side questions in the reader: request body, follow-ups, regions, theme       |
-| `threads.mjs`     | Saved threads in the reader: history, marks, reload, toolbar icon, options   |
+| File              | What it is                                                                    |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `run.mjs`         | Entry point. Runs the suites, prints one line per check, writes the report    |
+| `harness.mjs`     | Paths, Chrome lookup, the `check` / `skip` / `expect` runner                  |
+| `cdp.mjs`         | Chrome DevTools Protocol driver over a pipe: launch, pages, input, network    |
+| `reader-page.mjs` | Driving the reader page: open by drop, select a line, click by text or title  |
+| `reader-ui.mjs`   | Driving the shared toolbar and popover in the reader; the fake API stream     |
+| `reader.mjs`      | The PDF reader as a plain reader                                              |
+| `claude.mjs`      | The claude.ai UI on a stand-in page: its colours against a stored baseline    |
+| `ask.mjs`         | Side questions in the reader: request body, follow-ups, regions, theme        |
+| `threads.mjs`     | Saved threads in the reader: history, marks, reload, toolbar icon, options    |
+| `find.mjs`        | Finding one's way in the reader: the find bar, the outline sidebar, shortcuts |
+| `related.mjs`     | "Whole document" on a long document: reading ahead, related pages, caching    |
 
-The `ask` and `threads` suites answer every call to `api.anthropic.com` themselves
-(`interceptApi` in `cdp.mjs`) and assert on the request bodies they captured. `ask` writes two
-of them, with image data elided and page text shortened, to `.output/chrome-check/`:
-`ask-request.json` (a text Explain) and `ask-region-request.json` (a region Explain).
+The `ask`, `threads` and `related` suites answer every call to `api.anthropic.com` themselves
+(`interceptApi` in `cdp.mjs`) and assert on the request bodies they captured. Three of those
+bodies are written, with image data elided and page text shortened, to `.output/chrome-check/`:
+`ask-request.json` (a text Explain), `ask-region-request.json` (a region Explain) and
+`related-request.json` (an Explain with related pages). The `find` suite asks no question, so
+it needs no API at all.
+
+`find` counts what it expects with pdf.js in Node (`matchesPerPage`): the number of matches the
+find bar must show is worked out from the fixture itself, not copied from a run.
+
+`related` generates its own 600-page document (`big-600-related.pdf`, kept between runs) with
+`scripts/fixtures.mjs --plant`: one phrase stands on page 300 and on page 41, one word of it on
+page 555, so there is exactly one right answer to "which far pages are related".
 
 `claude-colours.json` is that baseline: the computed colours of every part of the toolbar and
 popover, in light and in dark, including hover states. A change to `src/ui/styles.css` that is
@@ -52,8 +63,10 @@ recorded, `shots/` with screenshots, the browser profiles and a generated 600-pa
 
 ## Optional samples
 
-Three checks need PDFs that are not ours to commit. Put them in `tests/chrome/samples/`
-(git-ignored) and the checks run; without them they are reported as skipped.
+Five checks need PDFs that are not ours to commit. Put them in `tests/chrome/samples/`
+(git-ignored) and the checks run; without them they are reported as skipped. `spec-756.pdf`
+serves three of them: opening a large real file (`reader`), its outline (`find`), and the time
+and memory of reading its whole text in the background (`related`).
 
 | File                    | Used for                    | Source                                                                             |
 | ----------------------- | --------------------------- | ---------------------------------------------------------------------------------- |
@@ -91,5 +104,18 @@ Three checks need PDFs that are not ours to commit. Put them in `tests/chrome/sa
   into that timer; it is how the race with a quickly drawn region was found.
 - **A click lands where the element is, also when that is below the fold.** `clickText` scrolls
   its target into view first; the options page grew past the window once.
+- **pdf.js's link service moves the focus to the destination page a moment later**, when that
+  page's text layer is drawn, and the browser scrolls a focused element into view. A check that
+  follows a link or an outline entry and navigates again at once is pulled back to the first
+  place. (The outline no longer uses the link service for this reason.)
+- **A document that was open before comes back where it was left.** `openByDrop` waits for
+  page 1 to be painted; a file that an earlier check left on page 7 never paints page 1. Leave
+  the document on page 1, or wait for the name and any painted page instead.
+- **`clientWidth` of the viewer is without its scrollbar.** Compare `getBoundingClientRect()`
+  with the window when the question is how much room the viewer has.
+- **A sampler inside the page can miss the last state.** A check that records what the UI said
+  on a timer should take one more sample when it stops the timer.
+- **The page cache is written in batches.** Right after a question the count of stored pages
+  may be behind what has been read; wait for the number, do not read it once.
 - If a run seems to hang for hours, check the timestamps: a laptop that went to sleep looks
   exactly like that.

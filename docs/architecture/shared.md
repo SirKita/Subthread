@@ -38,7 +38,8 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
 - `tests/` — `setup.ts` (in-memory `chrome` fake for Vitest), `quota.ts` (storage quota and
   failed-write fakes), `ui-harness.ts` (fake surface and fake stream for the component tests, which
   run on happy-dom with `preact/test-utils`); `*.test.ts` files sit beside modules.
-- `tests/chrome/` — real-Chrome suites over CDP (`reader`, `claude`, `ask`, `threads`), run by
+- `tests/chrome/` — real-Chrome suites over CDP (`reader`, `claude`, `ask`, `threads`, and since
+  Phase 9 `find` and `related`), run by
   `pnpm check:chrome`, not part of `pnpm check`. Its `README.md` lists what cost a debugging round.
 - `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs; `scripts/icons.mjs` renders the PNGs.
 
@@ -98,10 +99,24 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
   surface say its page moved, which removes the toolbar; `onAnswer` receives the usage of each
   answer; `onActiveContext` is told what the toolbar or popover is about. With `inputGuard: false`
   no guard is installed and the popover handles Enter (submit) and Escape (close) itself.
+- **A surface may speak while it prepares a request (`Surface.onPreparing`, Phase 9).** The
+  popover subscribes for as long as `buildRequest` is pending and shows what it hears next to
+  its waiting dots (the reader: "Reading the document… 312 of 756"); null says nothing. A
+  subscription and not a sixth argument of `buildRequest`, so the calls the claude.ai tests pin
+  did not change. A surface without it shows the dots alone, as claude.ai does.
+- **`SurfaceHistory.reveal` may answer with a place on screen (Phase 9).** When a thread is
+  opened from the History list, the popover used to go to the edge of the window on every
+  surface. A surface that brings the thread into view can now return where that is (an
+  `AnchorRect`), and the popover anchors there; the reader returns the thread's margin marker,
+  so a History row and a click on the marker open the thread in the same place. With no answer,
+  and on claude.ai, which has no `reveal`, the popover goes to the edge as before.
 - **The hosting page can command the UI (`controller.ts`, through `mountUi`).** `select` shows the
   toolbar for a context no text selection produced (a drawn region), `openThread` opens a saved
   thread at its mark. Such a toolbar is `fromSelection: false`: the selection check that follows
   every mouse release by 100 ms (also the click that started the drawing) must not clear it.
+  Since Phase 9 the page can also ask `isOpen()`, whether the toolbar or a popover is on screen:
+  the reader needs it to close one thing per press of Escape (`reader.md`, "One key map, one
+  Escape order"). It reads the shadow root, so it is true for exactly as long as the UI shows.
 - **Mousedown guards decide via `composedPath()[0]`.** Inside a shadow root `event.target` is
   retargeted to the host, so `eventTargetElement` in `dom.ts` reads the real target. Popover
   and toolbar `preventDefault` on mousedown to keep the page selection alive, but never on

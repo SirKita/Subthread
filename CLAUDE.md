@@ -13,7 +13,9 @@ follow-ups stay in the popover and threads are saved to a local, per-conversatio
 Since 1.2.0 it also has a PDF reader page (`reader.html`, pdf.js): open, render, navigate, zoom,
 remember, recents, dark mode, two-page. Since 1.3.0 a text selection there gets the same
 Explain/Ask toolbar and popover, with pages around the highlight as context. Since 1.4.0 a region
-can be drawn on a page, threads are saved per document and marked on the pages. Phase 9: search.
+can be drawn on a page, threads are saved per document and marked on the pages. Since 1.5.0 the
+reader has search, an outline sidebar and keyboard shortcuts, and a "Whole document" question
+about a document too large to send whole also carries related pages from elsewhere in it.
 
 ## Hard constraints (never change these)
 
@@ -75,7 +77,7 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
   may lag behind it (missing keys fall back to English; the reader is English only) but must not
   carry a key English lacks; `i18n.test.ts` checks that and placeholders. Prompts in `prompts.ts`
   and `document-prompts.ts` are not UI strings and stay English.
-- Git tags `phase-0` … `phase-8b` mark accepted states. A tag may be moved only for a hotfix to
+- Git tags `phase-0` … `phase-9` mark accepted states. A tag may be moved only for a hotfix to
   that same phase before the next phase starts; after that it is frozen.
 - `pnpm check:chrome` must pass before tagging a phase that touches the reader or the shared UI.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
@@ -94,7 +96,10 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
 - Passive row cache for the virtualized transcript: backlog, not planned.
 - storage.local is readable by content scripts; key isolation is by code path. Hardening: route
   history through the background and set the access level to trusted contexts.
-- Reader: password-protected PDFs, search and outline (Phase 9); touch pinch; region select is
-  mouse only; threads are capped per document (500), not across documents. `docs/PRIVACY.md` and
-  `docs/STORE_LISTING.md` do not cover the reader yet, including that page text and page images
-  go to the API with a question (1.4.0 is not for the store).
+- Reader: password-protected PDFs; touch pinch; region select is mouse only; threads are capped
+  per document (500), not across documents. `docs/PRIVACY.md` and `docs/STORE_LISTING.md` do not
+  cover the reader yet, including that page text and page images go to the API with a question
+  (1.5.0 is not for the store).
+- Reader, from Phase 9: search has no whole-word or accent-sensitive option; the outline tree
+  has no arrow-key navigation (Tab reaches every entry); related pages use an English stopword
+  list only; the reader's strings are English only (German lags).

@@ -482,6 +482,74 @@ export async function run() {
           return report.spec;
         },
       );
+
+      await check(
+        'the same 756 pages with a question asked right away: how long the question waits',
+        async () => {
+          await tidy();
+          // Forget the text that was read, then open the document anew: nothing is cached.
+          await reader.evaluate(
+            `new Promise((resolve, reject) => { const open = indexedDB.open('subthread-reader'); open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; const tx = db.transaction('pageText', 'readwrite'); tx.objectStore('pageText').clear(); tx.oncomplete = () => { db.close(); resolve(true); }; }; })`,
+          );
+          await openByDrop(reader, resolve(projectDir, 'tests/fixtures/text.pdf'));
+          await sleep(500);
+          await reader.evaluate(`(() => {
+            window.__said = [];
+            window.__saidTimer = setInterval(() => {
+              const text = ${SHADOW}?.querySelector('.st-preparing')?.textContent;
+              if (text && window.__said.at(-1) !== text) window.__said.push(text);
+            }, 15);
+            return true;
+          })()`);
+          const requests = calls.length;
+          await openByDrop(reader, specPdf, { timeout: 120000 });
+          const opened = Date.now();
+          // A page of running text, a few pages in.
+          await toPage(12);
+          // A real file wraps some lines in marked-content spans: take a plain line on screen.
+          const line = await reader.evaluate(`(() => {
+            const view = document.querySelector('.rd-viewer').getBoundingClientRect();
+            const span = [...document.querySelectorAll('.pdfViewer .page[data-page-number="12"] .textLayer span')].find((s) => {
+              const b = s.getBoundingClientRect();
+              return s.children.length === 0 && s.textContent.trim().length > 30 && b.top > view.top + 60 && b.bottom < view.bottom - 60;
+            });
+            const b = span.getBoundingClientRect();
+            return { x1: b.left + 2, x2: b.right - 2, y: b.top + b.height / 2 };
+          })()`);
+          await reader.evaluate(`(getSelection().removeAllRanges(), true)`);
+          await dragBox({ x: line.x1, y: line.y }, { x: line.x2, y: line.y });
+          await reader.waitFor(shown('.st-toolbar'), { label: 'selection toolbar', timeout: 5000 });
+          const asked = Date.now();
+          await clickIn('.st-toolbar button', 'Explain');
+          await answered(1, 180000);
+          const waitedMs = Date.now() - asked;
+          const said = await reader.evaluate(`(clearInterval(window.__saidTimer), window.__said)`);
+          const first = Number(/(\d+) of 756$/.exec(said[0] ?? '')?.[1] ?? 756);
+          const message = firstMessage(calls.at(-1).body);
+          const related = relatedPages(message.related);
+          const tags = pageTags(message.text);
+          expect(calls.length === requests + 1, 'one request, after the reading');
+          expect(
+            said.length > 0 &&
+              said.every((text) => /^Reading the document… \d+ of 756$/.test(text)),
+            'the popover counted the pages of this document: ' + said.slice(0, 2),
+          );
+          expect(tags.includes(12) && tags.length > 10, 'the nearby pages are around page 12');
+          expect(
+            related.every((n) => n < tags[0] || n > tags.at(-1)),
+            'related pages come from outside them: ' + related.slice(0, 6),
+          );
+          report.specAsked = {
+            askedMsAfterOpen: asked - opened,
+            pagesReadWhenAsked: first,
+            waitedMs,
+            nearby: [tags[0], tags.at(-1)],
+            related: related.length,
+            bodyBytes: calls.at(-1).bodyBytes,
+          };
+          return report.specAsked;
+        },
+      );
     }
   } catch (error) {
     report.fatal = String(error?.stack ?? error).slice(0, 1500);

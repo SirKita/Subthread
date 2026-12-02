@@ -8,7 +8,7 @@ saved to a local history per conversation. Answers use your own Anthropic API ke
 It also carries a PDF reader page of its own. The same Explain / Ask works there on text you
 select in a PDF and, since 1.4.0, on a region you draw on a page (a figure, a table, a scan), with
 the pages around it as context. Side questions about a PDF are saved per document and marked on
-its pages.
+its pages. Since 1.5.0 the reader has search, an outline sidebar and keyboard shortcuts.
 
 ## Prerequisites
 
@@ -96,6 +96,14 @@ claude.ai. It opens in a new tab.
   page than after it, and the popover says which pages were used. A page picture costs about
   2,200 to 2,500 input tokens. Follow-ups, and further questions on the same page, resend the
   same pages unchanged, so the API can serve them from its prompt cache at a reduced price.
+- **Related pages (1.5.0):** with **PDF context** set to the whole document, a document too large
+  to send whole no longer sends nearby pages only. About two thirds of the room go to the pages
+  around yours as before; the rest goes to the first two pages of the document and to the pages
+  elsewhere that best match the words of your highlight and your question. The popover says so:
+  "Used pages 264–318 and 4 related pages." To find those pages the reader reads the text of the
+  whole document in the background while that setting is on; this happens on your device, and
+  nothing is sent before you ask. A question asked before it is done waits and shows "Reading the
+  document… 312 of 756".
 - **History and marks (1.4.0):** side questions are saved per document, on this device. What is
   stored is a reference (the page, the place on it, your quote, the questions and answers), never
   page text or pictures. The ☰ button in the popover, or the toolbar icon on a reader tab, lists
@@ -109,16 +117,27 @@ claude.ai. It opens in a new tab.
   open in a new tab). Page field with previous and next, zoom buttons and a zoom menu (Automatic,
   Fit width, Fit page, 50% to 300%), and a layout menu (single page, two pages, two pages with the
   cover alone).
+- **Search (1.5.0):** `Ctrl/Cmd+F` or the magnifier opens a find bar under the toolbar. It
+  searches as you type, highlights every match and shows the count ("3 of 41"); Enter or `F3`
+  goes to the next match, with Shift to the previous one, and **Aa** matches case. Selected text
+  under 100 characters starts the bar. Escape closes it and clears the highlights. Pages that
+  are pictures without text cannot be searched; the bar says how many there are.
+- **Outline (1.5.0):** the button at the left of the toolbar, or `O`, shows the document's
+  outline as a tree in a sidebar. Click an entry to go there; the entry for the section you are
+  reading is marked. Whether the sidebar is open is remembered. On a narrow window it lies over
+  the page.
 - **Keyboard and mouse:** `Ctrl/Cmd` with `+`, `-` and `0` zoom the document instead of the
   browser. `Ctrl/Cmd` + wheel and a trackpad pinch zoom around the pointer. Arrow keys, Page
-  Up/Down, Space, Home and End scroll as usual.
+  Up/Down, Space, Home and End scroll as usual. `R` starts **Select region** and `O` toggles the
+  outline while you are not typing. Escape closes one thing per press: the popover first, then
+  region select, then the find bar. **Keyboard shortcuts** in the layout menu lists them all.
 - **Remembering:** page, position, zoom and layout are saved per document and restored when it is
   opened again. The empty reader lists up to 20 recent files with the page reached. The reader keeps
   a handle to each file, not a copy, so Chrome may ask once for access when a recent file is
   reopened, or after the tab is reloaded.
 - **Theme:** the toolbar button switches between following the system, light and dark.
 
-Known limitations in 1.4.0:
+Known limitations in 1.5.0:
 
 - A region is drawn with the mouse; there is no keyboard or touch way to draw one yet.
 - Threads are tied to the exact file: an edited or re-saved copy of a PDF is a different document
@@ -127,7 +146,10 @@ Known limitations in 1.4.0:
   can show faint colour fringes on some displays.
 - Password-protected PDFs are not supported yet. Forms cannot be filled in and annotations cannot
   be edited.
-- No search and no outline yet.
+- Search has no whole-word option and ignores accents. The outline tree is reached with Tab,
+  not with arrow keys.
+- Related pages are found by matching words, with an English list of filler words: a question
+  in another language still works, but small words of that language count as search terms.
 - A file dropped from a folder Chrome protects (for example the temp folder, where mail programs
   often put attachments) opens normally but cannot be reopened from the recent files with one
   click: Chrome refuses the stored handle there, so the reader asks you to pick the file again.
