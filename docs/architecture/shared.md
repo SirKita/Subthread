@@ -1,0 +1,142 @@
+# Architecture: shared code
+
+What both surfaces use: the API client, the messaging between pages and the background
+worker, the shared toolbar and popover (`src/ui/`) with the `Surface` they are mounted on,
+saved threads, settings, i18n, the build and the tests. Read `chat.md` for the claude.ai
+surface and `reader.md` for the PDF reader. No line cap: a decision is written down in full.
+
+## Files
+
+- `wxt.config.ts` — manifest: name/description via `__MSG_appName__`/`__MSG_appDescription__`
+  (`default_locale` en), permissions, the extension-page CSP, icons; a Vite `load` hook slims the
+  bundled English fallback; a `build:publicAssets` hook copies pdf.js's runtime assets to `pdfjs/`.
+- `public/_locales/<lang>/messages.json` — every user-visible string (en, de). `src/lib/i18n.ts` —
+  `t(key, substitutions?)` over `chrome.i18n` with typed keys and an English fallback.
+- `package.json` — scripts: `dev`, `build`, `zip`, `check` (typecheck + lint + test), `icons`,
+  `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`), `check:chrome`.
+  `pnpm-workspace.yaml` — `allowBuilds` (esbuild, sharp): pnpm 12 ignores the `pnpm` field of
+  `package.json`.
+- `src/entrypoints/background.ts` — service worker: streaming port, one-shot messages, action click.
+- `src/entrypoints/options/` — settings page: key, model, context slider, PDF context slider, web
+  search, clear history.
+- `src/lib/api/` — `claude-client.ts` (fetch + SSE stream, `Block` content, web search tool,
+  citations → sources), `sse.ts` (parser), `errors.ts` (`ApiError` kinds), `prompts.ts` (chat
+  system/user prompts, `buildRequest`), `document-prompts.ts` (PDF prompts and request layout).
+- `src/lib/messaging/` — `protocol.ts` (message types, port name), `port.ts` (content-side
+  stream client), `handlers.ts` (background-side handlers).
+- `src/lib/storage/settings.ts` — settings (key, model, context level, `webSearch`, `readerTheme`,
+  `readerContext`) and context levels. `src/lib/history/` — `store.ts` (saved threads, 50 per
+  conversation, 300 total, eviction when storage is full), `surface-history.ts` (`SurfaceHistory`:
+  what a surface with a history provides), `chat-history.ts` (the claude.ai one, over `store.ts`).
+  `src/lib/relative-time.ts` — "3h ago", one wording for every list.
+- `src/lib/brand.ts` — product name; `_locales/en` `appName`/`appDescription` must match (tested).
+- `src/ui/` — `surface.ts` (`Surface`, the one page-specific input), `App.tsx` (selection → toolbar
+  → popover orchestration), `Toolbar.tsx`, `Popover.tsx` (streaming, follow-ups, sources line, drag,
+  history view), `HistoryList.tsx`, `sources.ts`, `input-guard.ts`, `dom.ts` (shadow-DOM event
+  helpers), `position.ts`, `styles.css`, `mount.ts` (`mountUi`, for pages of the extension),
+  `controller.ts` (commands from the hosting page).
+- `tests/` — `setup.ts` (in-memory `chrome` fake for Vitest), `quota.ts` (storage quota and
+  failed-write fakes), `ui-harness.ts` (fake surface and fake stream for the component tests, which
+  run on happy-dom with `preact/test-utils`); `*.test.ts` files sit beside modules.
+- `tests/chrome/` — real-Chrome suites over CDP (`reader`, `claude`, `ask`, `threads`), run by
+  `pnpm check:chrome`, not part of `pnpm check`. Its `README.md` lists what cost a debugging round.
+- `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs; `scripts/icons.mjs` renders the PNGs.
+
+## API client
+
+- **No Anthropic SDK.** `claude-client.ts` is a hand-rolled `fetch` plus SSE parser: one streaming
+  endpoint is all we need, and the SDK would add bundle weight inside a service worker for no gain.
+- **`anthropic-dangerous-direct-browser-access: true` header.** The service worker sends a
+  `chrome-extension://` Origin, which the API treats as a browser request and rejects without it.
+  Safe here: BYOK, the user's own key, stored only in `chrome.storage.local`, sent only to
+  `api.anthropic.com`; there is no shared or embedded key.
+- **`output_config: { effort: 'low' }`, no sampling params, no `thinking` field.** Side answers
+  must be fast and cheap; current models reject `temperature`/`top_p`/`top_k`.
+- **Model IDs `claude-haiku-5-5` (default) and `claude-sonnet-5-5` are real.** They were
+  released after most training data. Do not "correct" them to older names. Current as of
+  2026-10; if Test connection returns a model-not-found error, updating them is correct.
+- **Web search is prompt-governed; no code gate per mode (deliberate).** With `webSearch` on
+  (default), every side question offers `WEB_SEARCH_TOOL` (`web_search_20250305`, `max_uses: 3`),
+  Explain included; Test connection never does. The `GROUNDING` block in `prompts.ts` (verbatim,
+  Phase 5 brief) decides: search only for current, recent or verifiable specifics, so Explain
+  searches only when the phrase needs it (a code gate would have to guess); "not in the
+  conversation" is answered from the model's own knowledge, no hedging. Setting off:
+  `buildSystemPrompt(mode, false)` drops the two search sentences (`get-config` carries the flag),
+  so the model is never told to use a tool it lacks. Basic tool version on purpose:
+  `_20260209`/`_20260318` route searches through code execution (slower, needs programmatic tool
+  calling, no ZDR).
+- **Stream events (`claude-client.ts`).** `text_delta` → `text`; `content_block_start` of a
+  `server_tool_use` → `searching`; `citations_delta` (or `citations` on a text block start) →
+  `{ url, title }`, unique by URL, as `sources` on `done`. `web_search_tool_result` (results or an
+  error such as `max_uses_exceeded`), `input_json_delta`, thinking and unknown event/block/delta
+  types are ignored, never thrown on; EOF without `message_stop` still yields `done`. Sources are
+  display-only: follow-ups send plain-text assistant turns, never the search blocks back.
+- **Content blocks.** `messages[].content` is `string | Block[]`: a `Block` is text or a base64
+  image (png/jpeg/webp), each with optional `cache_control: { type: 'ephemeral' }`. No document
+  block on purpose: we send extracted text and images, never PDF files. Client, port and handler
+  never rewrite content, so a string body is byte-identical to 1.1.0 (pinned by a test in
+  `claude-client.test.ts`). `usage` on `done` also carries `cache_creation_input_tokens` and
+  `cache_read_input_tokens` when the API returns them. HTTP 413 maps to kind `unknown` with the
+  localized "too large to send" message.
+
+## Surfaces and the shared UI
+
+- **`Surface` (`src/ui/surface.ts`) is the UI's only page-specific input.** The entrypoint builds
+  one object and passes it down. `App` and `Popover` import nothing from `claude-ai.ts`/`naive.ts`,
+  never call a request builder directly and never read `location`, so the claude.ai content script
+  and the PDF reader mount them unchanged. `claude.content.ts` builds the chat surface from the
+  existing adapter, `buildRequest`, `conversationIdFromPathname` and `chatHistory`.
+  `Surface<C>` is generic over its context (anything with a `highlight: string`): `adapter`,
+  `buildRequest(ctx, mode, question, config, sideThread)`, `historySourceId()`, `inputGuard`, and
+  optionally `history`, `canOpenHistory`, `onViewChange`, `onAnswer`, `onActiveContext`,
+  `readerButton`. `buildRequest` may return a Promise: the popover shows the waiting state while
+  it resolves and the `errorPrepareRequest` state if it rejects, and drops a request that was
+  built after the popover closed. The result may carry a `notice`, shown as one muted line.
+  Without `history` (`SurfaceHistory`; `chat-history.ts` for claude.ai) there is no History
+  button, nothing is saved and `App` does not listen for `open-history`; a history may add a row
+  tag, its own wording and `reveal` (the reader scrolls to the thread). `onViewChange` lets a
+  surface say its page moved, which removes the toolbar; `onAnswer` receives the usage of each
+  answer; `onActiveContext` is told what the toolbar or popover is about. With `inputGuard: false`
+  no guard is installed and the popover handles Enter (submit) and Escape (close) itself.
+- **The hosting page can command the UI (`controller.ts`, through `mountUi`).** `select` shows the
+  toolbar for a context no text selection produced (a drawn region), `openThread` opens a saved
+  thread at its mark. Such a toolbar is `fromSelection: false`: the selection check that follows
+  every mouse release by 100 ms (also the click that started the drawing) must not clear it.
+- **Mousedown guards decide via `composedPath()[0]`.** Inside a shadow root `event.target` is
+  retargeted to the host, so `eventTargetElement` in `dom.ts` reads the real target. Popover
+  and toolbar `preventDefault` on mousedown to keep the page selection alive, but never on
+  editable targets or on text selection inside the thread body (where the source links live).
+- **Themes by attribute, through a container style query (`styles.css`).** `:host` sets
+  `--st-theme` (light; dark under `prefers-color-scheme: dark`; `data-theme="light"` or `"dark"` on
+  the host overrides both) and the dark rules sit unchanged inside
+  `@container style(--st-theme: dark)`. Chosen over rewriting each dark selector because selectors,
+  order and specificity stay exactly as they were, so claude.ai, which sets no attribute, looks the
+  same: `tests/chrome/claude.mjs` compares 70 computed-colour snapshots with `claude-colours.json`,
+  recorded before the change.
+- **Extension pages mount the UI with `mountUi` (`src/ui/mount.ts`).** A plain `attachShadow` host
+  with the same tag (`dom.ts` recognises our UI by it) and the stylesheet as `styles.css?inline`;
+  WXT's shadow-root helper is for content scripts. `setTheme` forces the reader's theme, `reset()`
+  remounts `App` when another document opens. Vitest needs `css.include` for the inline import.
+
+## History
+
+- **History quota.** `chrome.storage.local` holds 10 MB and rejects a write above it (Chrome 157:
+  "Resource::kQuotaBytes quota exceeded"). `saveThread` never rejects: when storage is full it
+  evicts the oldest 10% of all threads through the index, retries once, then resolves `false`; the
+  popover shows a small non-blocking notice and keeps the answer. "Full" means the error text
+  matches `/quota/i` or `getBytesInUse(null)` is at least 90% of `QUOTA_BYTES`; any other failed
+  write (an invalidated context, an I/O error) resolves `false` and evicts nothing, because it must
+  not cost the user history. No eviction either for a thread larger than 25% of the quota (dropping
+  a tenth of history could not make room), and the thread being saved is never a victim, so a failed
+  update keeps its previous version.
+
+## i18n
+
+- **`MessageKey` is `keyof` a typed JSON import** of `_locales/en/messages.json`: a typo fails
+  typecheck, no generator. `t()` falls back to English when `chrome.i18n` lacks the key or is absent.
+
+## Tests
+
+- **Real-Chrome checks (`tests/chrome/`).** `pnpm check:chrome` builds, then drives the unpacked
+  build over CDP, with `api.anthropic.com` intercepted in the service worker and answered by a
+  canned stream (no key, no network). Not in `pnpm check`: it needs Chrome and takes minutes.
