@@ -202,11 +202,12 @@ are sent exactly as before. Files: `full-text.ts`, `related.ts`, `assembleRelate
   `pageText` cache in batches of 24, one transaction each; a reopened document starts from what
   is cached. A question that needs the text first calls `all`, which drops the idle waits, and
   the popover shows "Reading the document… 312 of 756" through `Surface.onPreparing`. Measured
-  on the 756-page PDF specification: about 16 s in the background, 2.0 million characters, about
-  5 MB of heap. A question asked right after opening waited about 17 s: on a real document the
-  time is pdf.js extracting text (some 20 ms a page), not the idle waits, so reading in the
-  background costs next to nothing and "full speed" gains next to nothing. The text is kept in
-  memory while the document is open.
+  on the 756-page PDF specification (2.0 million characters), six runs on one machine: the
+  background read took between 8 and 17 s, a question asked 1.3 s after opening waited between
+  6 and 17 s, and the heap grew by about 5 MB every time. The spread is the machine, not the
+  code: within one run the two times were within a second of each other in three runs of four,
+  so most of the time is pdf.js extracting text and the idle waits cost little. The text is
+  kept in memory while the document is open.
 - **Query terms (`relatedQuery`).** The words of the highlight plus those of the question; for a
   region, which quotes nothing, the question alone. Lowercase, split at anything that is not a
   letter or a digit, without a small English stopword list and words under 3 characters. A
