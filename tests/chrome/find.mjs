@@ -721,6 +721,166 @@ export async function run() {
       },
     );
 
+    // ---------- shortcuts ----------
+    const modes = () =>
+      reader.evaluate(`({
+        region: document.querySelector('.rd-viewer').classList.contains('rd-region-mode'),
+        outline: !!document.querySelector('.rd-outline'),
+        find: !!document.querySelector('.rd-find'),
+        popover: ${shown('.st-popover')},
+        help: !!document.querySelector('.rd-help'),
+        highlights: document.querySelectorAll('.pdfViewer .textLayer .highlight').length,
+      })`);
+    const letter = (ch) =>
+      reader.key(ch, {
+        code: 'Key' + ch.toUpperCase(),
+        keyCode: ch.toUpperCase().charCodeAt(0),
+        text: ch,
+      });
+
+    await check(
+      'R starts region select and O toggles the outline; in a text field they are letters',
+      async () => {
+        await openByDrop(reader, textPdf);
+        await sleep(400);
+        await tidy();
+        await reader.evaluate(`(document.querySelector('.rd-viewer').focus(), true)`);
+        const before = await modes();
+        await letter('r');
+        await sleep(200);
+        const afterR = await modes();
+        const pressed = await reader.evaluate(
+          `[...document.querySelectorAll('.rd-toolbar button')].find((x) => x.title === 'Select region').getAttribute('aria-pressed')`,
+        );
+        // R starts the mode; a second R does not end it. Escape does.
+        await letter('r');
+        await sleep(200);
+        const afterSecondR = await modes();
+        await escape();
+        await sleep(200);
+        const afterEscape = await modes();
+        await letter('o');
+        await reader.waitFor(`!!document.querySelector('.rd-outline')`, { label: 'outline by O' });
+        const afterO = await modes();
+        await letter('o');
+        await reader.waitFor(`!document.querySelector('.rd-outline')`, { label: 'outline closed' });
+        // The page field of the toolbar: the letters are not shortcuts there.
+        await reader.click('.rd-page-input');
+        await letter('r');
+        await letter('o');
+        await sleep(300);
+        const inField = await modes();
+        await escape();
+        // The question input of the popover: the letters are typed.
+        await select(3);
+        await clickIn('.st-toolbar button', 'Ask');
+        await inputFocused();
+        await reader.type('ro');
+        await sleep(300);
+        const typed = await reader.evaluate(`${SHADOW}.querySelector('.st-question').value`);
+        const inPopover = await modes();
+        await tidy();
+        expect(!before.region && !before.outline, 'nothing is on to begin with');
+        expect(afterR.region && pressed === 'true', 'R turns the crosshair mode on');
+        expect(afterSecondR.region, 'a second R leaves it on');
+        expect(!afterEscape.region, 'Escape ends it');
+        expect(afterO.outline, 'O shows the outline, and O again hides it');
+        expect(!inField.region && !inField.outline, 'in the page field R and O do nothing');
+        expect(
+          typed === 'ro' && !inPopover.region && !inPopover.outline,
+          'in the popover they are typed: ' + typed,
+        );
+        return { typed };
+      },
+    );
+
+    await check(
+      'Escape closes the innermost thing first: the popover, then region select, then the find bar',
+      async () => {
+        await openFind();
+        await clearInput();
+        await reader.type('margin');
+        await count(`1 of ${total}`);
+        await select(5);
+        await clickIn('.st-toolbar button', 'Ask');
+        await inputFocused();
+        // Out of the question input, so that R is a shortcut again; the popover stays open.
+        await reader.evaluate(`(${SHADOW}.activeElement.blur(), true)`);
+        await letter('r');
+        await sleep(300);
+        const all = await modes();
+        const states = [];
+        for (let press = 1; press <= 4; press++) {
+          await escape();
+          await sleep(400);
+          states.push(await modes());
+        }
+        const open = (m) => [m.popover, m.region, m.find].map(Number).join('');
+        expect(open(all) === '111' && all.highlights > 0, 'all three are open: ' + open(all));
+        expect(open(states[0]) === '011', 'the first Escape closes the popover only');
+        expect(open(states[1]) === '001', 'the second ends region select only');
+        expect(
+          open(states[2]) === '000' && states[2].highlights === 0,
+          'the third closes the find bar and clears the highlights',
+        );
+        expect(open(states[3]) === '000', 'a fourth has nothing to close');
+        return { order: states.map(open) };
+      },
+    );
+
+    await check('the layout menu opens the list of keyboard shortcuts', async () => {
+      await clickTitle(reader, 'Page layout');
+      await reader.waitFor(`!!document.querySelector('.rd-menu-list')`, { label: 'menu open' });
+      const item = await reader.evaluate(`(() => {
+        const items = [...document.querySelectorAll('.rd-menu-item')];
+        const e = items.find((n) => n.textContent.includes('Keyboard shortcuts'));
+        const b = e.getBoundingClientRect();
+        return { last: items.at(-1) === e, x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      })()`);
+      await reader.clickAt(item.x, item.y);
+      await reader.waitFor(`!!document.querySelector('.rd-help')`, { label: 'the list' });
+      await sleep(200);
+      const list = await reader.evaluate(`({
+        title: document.querySelector('.rd-help-title').textContent,
+        rows: [...document.querySelectorAll('.rd-help-row')].map((row) => [
+          row.querySelector('dt').textContent,
+          [...row.querySelectorAll('.rd-help-combo')].map((c) => [...c.querySelectorAll('kbd')].map((k) => k.textContent).join('+')).join(' | '),
+        ]),
+        focus: document.activeElement?.title,
+      })`);
+      await reader.screenshot(resolve(shots, '65-shortcuts.png'));
+      // Behind the list nothing reacts; Escape closes the list and only the list.
+      await letter('r');
+      await letter('o');
+      await sleep(300);
+      const behind = await modes();
+      await escape();
+      await reader.waitFor(`!document.querySelector('.rd-help')`, { label: 'list closed' });
+      const focus = await reader.evaluate(`document.activeElement?.className`);
+      const keys = Object.fromEntries(list.rows);
+      expect(item.last, 'it is the last item of the menu');
+      expect(list.title === 'Keyboard shortcuts' && list.rows.length === 12, 'twelve rows');
+      expect(
+        keys['Open PDF'] === 'Ctrl+O' &&
+          keys['Zoom in'] === 'Ctrl++' &&
+          keys['Zoom out'] === 'Ctrl+−' &&
+          keys['Automatic zoom'] === 'Ctrl+0',
+        'the zoom and open-file shortcuts of Phase 7 are listed: ' +
+          JSON.stringify(list.rows.slice(0, 4)),
+      );
+      expect(
+        keys['Find in document'] === 'Ctrl+F' &&
+          keys['Next match'] === 'F3 | Ctrl+G' &&
+          keys['Select region'] === 'R' &&
+          keys['Show or hide the outline'] === 'O',
+        'and those of this phase',
+      );
+      expect(list.focus === 'Close', 'the list takes the focus');
+      expect(!behind.region && !behind.outline && behind.help, 'R and O do nothing behind it');
+      expect(focus === 'rd-viewer', 'Escape gives the keyboard back to the document');
+      return { rows: list.rows.length };
+    });
+
     // A real outline: how long the list and the "section being read" mark take to appear.
     const specPdf = resolve(optionalSamples, 'spec-756.pdf');
     if (!existsSync(specPdf)) {
@@ -755,11 +915,7 @@ export async function run() {
       });
     }
 
-    void shown;
-    void clickIn;
-    void inputFocused;
     void rendered;
-    void SHADOW;
   } catch (error) {
     report.fatal = String(error?.stack ?? error).slice(0, 1500);
   } finally {

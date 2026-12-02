@@ -607,5 +607,62 @@
   "readerOutlineCollapse": {
     "message": "Collapse",
     "description": "Tooltip/accessible name of the small button in the outline sidebar that closes an open branch of the outline tree."
+  },
+
+  "readerShortcuts": {
+    "message": "Keyboard shortcuts",
+    "description": "Item of the PDF reader's page layout menu, and the title of the small list it opens: every keyboard shortcut of the reader."
+  },
+  "readerShortcutsClose": {
+    "message": "Close",
+    "description": "Tooltip/accessible name of the button that closes the list of keyboard shortcuts."
+  },
+  "readerShortcutZoomReset": {
+    "message": "Automatic zoom",
+    "description": "In the list of keyboard shortcuts: what Ctrl+0 does (the zoom goes back to the automatic setting)."
+  },
+  "readerShortcutZoomPointer": {
+    "message": "Zoom at the pointer",
+    "description": "In the list of keyboard shortcuts: what holding Ctrl while turning the scroll wheel (or pinching on a trackpad) does."
+  },
+  "readerShortcutFindEnter": {
+    "message": "Next or previous match, in the find bar",
+    "description": "In the list of keyboard shortcuts: what Enter and Shift+Enter do while the text field of the find bar has the focus."
+  },
+  "readerShortcutOutline": {
+    "message": "Show or hide the outline",
+    "description": "In the list of keyboard shortcuts: what the O key does."
+  },
+  "readerShortcutEscape": {
+    "message": "Close the popover, then region select, then the find bar",
+    "description": "In the list of keyboard shortcuts: what the Escape key does. Each press closes one thing, in this order."
+  },
+  "readerShortcutOr": {
+    "message": "or",
+    "description": "Small word between two alternative key combinations for the same shortcut in the list of keyboard shortcuts, e.g. F3 or Ctrl G."
+  },
+  "readerKeyCtrl": {
+    "message": "Ctrl",
+    "description": "Name of the Control key as printed on a keyboard, shown on a key cap in the list of keyboard shortcuts."
+  },
+  "readerKeyCmd": {
+    "message": "Cmd",
+    "description": "Name of the Command key of a Mac keyboard, shown on a key cap in the list of keyboard shortcuts."
+  },
+  "readerKeyShift": {
+    "message": "Shift",
+    "description": "Name of the Shift key as printed on a keyboard, shown on a key cap in the list of keyboard shortcuts."
+  },
+  "readerKeyEnter": {
+    "message": "Enter",
+    "description": "Name of the Enter key as printed on a keyboard, shown on a key cap in the list of keyboard shortcuts."
+  },
+  "readerKeyEscape": {
+    "message": "Esc",
+    "description": "Name of the Escape key as printed on a keyboard, shown on a key cap in the list of keyboard shortcuts."
+  },
+  "readerKeyWheel": {
+    "message": "scroll wheel",
+    "description": "Stands where a key name would stand in the list of keyboard shortcuts: turning the mouse wheel (with Ctrl held)."
   }
 }

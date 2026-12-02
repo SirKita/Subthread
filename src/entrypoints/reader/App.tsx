@@ -45,7 +45,12 @@ import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
 import { regionContext } from '../../lib/reader/region';
 import { RegionSelect } from '../../lib/reader/region-select';
 import type { DocumentContext } from '../../lib/reader/selection';
-import { escapeTarget, readerKey, type EscapeState } from '../../lib/reader/shortcuts';
+import {
+  escapeTarget,
+  isMacPlatform,
+  readerKey,
+  type EscapeState,
+} from '../../lib/reader/shortcuts';
 import { marksOf, readShowMarks, writeShowMarks } from '../../lib/reader/thread-marks';
 import { nextTheme, resolveTheme } from '../../lib/reader/theme';
 import { createDocumentHistory, type DocumentThread } from '../../lib/reader/document-history';
@@ -61,6 +66,7 @@ import { EmptyState } from './EmptyState';
 import { FindBar } from './FindBar';
 import { Close } from './icons';
 import { Outline } from './Outline';
+import { ShortcutsDialog } from './ShortcutsDialog';
 import { applyTheme, systemDarkQuery } from './theme-dom';
 import { Toolbar } from './Toolbar';
 
@@ -104,6 +110,12 @@ interface FindBarState {
   matchCase: boolean;
   /** Bumped each time the bar is asked for, so its input takes the focus again. */
   focusToken: number;
+}
+
+/** The key was pressed in a text field: a letter is a letter there, not a shortcut. */
+function isTyping(event: KeyboardEvent): boolean {
+  const target = event.target;
+  return target instanceof Element && target.closest('input, textarea, select') !== null;
 }
 
 /** Focus is in a text field of the reader's own chrome other than the find bar's. */
@@ -150,6 +162,9 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     nodes: OutlineNode[];
     pages: Map<string, number> | null;
   } | null>(null);
+  /** The list of keyboard shortcuts is open. */
+  const [helpOpen, setHelpOpen] = useState(false);
+  const helpOpenRef = useRef(false);
   /** "N scanned pages can't be searched", said once per document. */
   const [scannedNote, setScannedNote] = useState<number | null>(null);
   const scannedSaidRef = useRef(false);
@@ -595,9 +610,15 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   }
 
   /** What is open that Escape could close, innermost first (see escapeTarget). */
+  function showHelp(open: boolean): void {
+    helpOpenRef.current = open;
+    setHelpOpen(open);
+    if (!open) viewerRef.current?.focus();
+  }
+
   function escapeState(): EscapeState {
     return {
-      help: false,
+      help: helpOpenRef.current,
       menu: document.querySelector('.rd-menu-list') !== null,
       field: inOtherField(),
       popover: uiRef.current?.isOpen() ?? false,
@@ -613,23 +634,38 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     // none of them is what the press is for.
     const onEscape = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
-      if (escapeTarget(escapeState()) === 'find') {
+      const target = escapeTarget(escapeState());
+      if (target === 'help') {
+        event.preventDefault();
+        showHelp(false);
+      } else if (target === 'find') {
         event.preventDefault();
         closeFind();
       }
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      const key = readerKey(event);
+      // A single letter is a shortcut only while nothing is being typed: not in a text field of
+      // the reader, and not anywhere in the popover.
+      const key = readerKey(event, isTyping(event) || isOwnUiEvent(event));
       if (!key) return;
       const viewer = viewerRef.current;
       const finding = key === 'find' || key === 'find-next' || key === 'find-previous';
-      // Without a document there is nothing of ours to search: the browser keeps its keys.
-      if (finding && !viewer?.hasDocument) return;
+      const letter = key === 'region' || key === 'outline';
+      // Without a document there is nothing of ours to search, draw on or outline: the browser
+      // keeps its keys.
+      if ((finding || letter) && !viewer?.hasDocument) return;
       // Claimed in every state, so Ctrl with + and - never zoom the browser on this page.
       event.preventDefault();
       // While the popover has the keyboard the reader does nothing with it.
       if (isOwnUiEvent(event)) return;
-      if (key === 'find') openFind();
+      // Nor while the list of shortcuts is in front of everything.
+      if (helpOpenRef.current) return;
+      if (key === 'region') {
+        // R starts the mode; leaving it is Escape or the toolbar button.
+        if (!event.repeat && !regionRef.current?.active) toggleRegionMode();
+      } else if (key === 'outline') {
+        if (!event.repeat) toggleOutline();
+      } else if (key === 'find') openFind();
       else if (finding) stepFind(key === 'find-previous');
       // Nor while the find bar has it, except for the find keys themselves.
       else if ((event.target as Element | null)?.closest?.('.rd-find')) return;
@@ -740,6 +776,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         onShowMarks={toggleMarks}
         find={{ on: find.open, onToggle: () => (findRef.current.open ? closeFind() : openFind()) }}
         outline={{ on: outlineOpen, onToggle: toggleOutline }}
+        onShortcuts={() => showHelp(true)}
         onOpen={() => void chooseFile()}
         onSettings={sendOpenOptions}
         onDone={() => viewerRef.current?.focus()}
@@ -829,6 +866,10 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
           )}
         </main>
       </div>
+
+      {helpOpen && (
+        <ShortcutsDialog mac={isMacPlatform(navigator.platform)} onClose={() => showHelp(false)} />
+      )}
 
       {/* Fallback for browsers without showOpenFilePicker. */}
       <input

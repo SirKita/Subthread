@@ -51,6 +51,8 @@ interface Props {
   find?: ToolbarToggle;
   /** The outline sidebar, likewise. */
   outline?: ToolbarToggle;
+  /** "Keyboard shortcuts" in the layout menu, likewise. */
+  onShortcuts?: () => void;
   onOpen: () => void;
   onSettings: () => void;
   /** A menu choice or page entry is finished: give the keyboard back to the document. */
@@ -205,6 +207,11 @@ export function Toolbar(props: Props) {
               },
             },
           ]}
+          actions={
+            props.onShortcuts
+              ? [{ label: t('readerShortcuts'), onSelect: props.onShortcuts }]
+              : undefined
+          }
         >
           <Layout double={!!status && status.spread !== 'single'} />
           <CaretDown />

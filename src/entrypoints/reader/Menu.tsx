@@ -15,6 +15,12 @@ export interface MenuCheck {
   onToggle: () => void;
 }
 
+/** Something to do, listed last in a menu: it is neither a choice nor a switch. */
+export interface MenuAction {
+  label: string;
+  onSelect: () => void;
+}
+
 interface Props<T> {
   /** Tooltip and accessible name of the button. */
   label: string;
@@ -29,6 +35,8 @@ interface Props<T> {
   onSelect: (value: T) => void;
   /** Switches listed under the choices, after a separator. */
   checks?: ReadonlyArray<MenuCheck>;
+  /** Actions listed last, after a separator. */
+  actions?: ReadonlyArray<MenuAction>;
 }
 
 /** A toolbar button that opens a small list of choices, one of which may be checked. */
@@ -41,6 +49,7 @@ export function Menu<T extends string | number>({
   buttonClass,
   onSelect,
   checks,
+  actions,
 }: Props<T>) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -169,6 +178,21 @@ export function Menu<T extends string | number>({
                 {check.checked ? '✓' : ''}
               </span>
               {check.label}
+            </button>
+          ))}
+          {actions?.map((action, index) => (
+            <button
+              key={action.label}
+              type="button"
+              role="menuitem"
+              class={`rd-menu-item${index === 0 ? ' rd-separated' : ''}`}
+              onClick={() => {
+                close();
+                action.onSelect();
+              }}
+            >
+              <span class="rd-menu-check" aria-hidden="true" />
+              {action.label}
             </button>
           ))}
         </div>
