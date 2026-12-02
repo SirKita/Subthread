@@ -23,7 +23,9 @@ const STATUS: ViewerStatus = {
 type ToolbarProps = Parameters<typeof Toolbar>[0];
 
 /** Only the data props can be overridden, so every callback stays a typed mock. */
-function toolbarProps(overrides: Partial<Pick<ToolbarProps, 'docName' | 'status' | 'theme'>> = {}) {
+function toolbarProps(
+  overrides: Partial<Pick<ToolbarProps, 'docName' | 'status' | 'theme' | 'regionMode'>> = {},
+) {
   return {
     docName: 'paper.pdf',
     status: STATUS,
@@ -35,6 +37,8 @@ function toolbarProps(overrides: Partial<Pick<ToolbarProps, 'docName' | 'status'
     onZoom: vi.fn(),
     onSpread: vi.fn(),
     onTheme: vi.fn(),
+    regionMode: false,
+    onRegion: vi.fn(),
     onOpen: vi.fn(),
     onSettings: vi.fn(),
     onDone: vi.fn(),
@@ -61,6 +65,7 @@ describe('reader Toolbar', () => {
       'Zoom out',
       'Zoom',
       'Zoom in',
+      'Select region',
       'Page layout',
       'Theme: follows system',
       'Open PDF',
@@ -93,6 +98,7 @@ describe('reader Toolbar', () => {
       'Zoom out',
       'Zoom',
       'Zoom in',
+      'Select region',
       'Page layout',
     ]);
   });
@@ -204,6 +210,20 @@ describe('reader Toolbar', () => {
     expect(props.onSettings).toHaveBeenCalledTimes(1);
     const light = await mountLight(h(Toolbar, toolbarProps({ theme: 'light' })));
     expect(button(light.root, 'Theme: light')).not.toBeNull();
+  });
+
+  it('Select region: calls its action and shows as pressed while the mode is on', async () => {
+    const props = toolbarProps();
+    const ui = await mountLight(h(Toolbar, props));
+    const off = button(ui.root, 'Select region');
+    expect(off.getAttribute('aria-pressed')).toBe('false');
+    expect(off.classList.contains('rd-pressed')).toBe(false);
+    await click(off);
+    expect(props.onRegion).toHaveBeenCalledTimes(1);
+
+    const on = await mountLight(h(Toolbar, toolbarProps({ regionMode: true })));
+    expect(button(on.root, 'Select region').getAttribute('aria-pressed')).toBe('true');
+    expect(button(on.root, 'Select region').classList.contains('rd-pressed')).toBe(true);
   });
 
   it('a mouse press on a button does not take focus from the document, the page field does', async () => {

@@ -501,5 +501,14 @@
   "readerContextPartial": {
     "message": "Document too large to send whole. Used pages $1–$2.",
     "description": "One muted line under an answer in the PDF reader, shown when the PDF context setting is Whole document but the document is too large to send. $1 and $2 are the first and the last page number of the range that was sent instead."
+  },
+
+  "readerRegionLabel": {
+    "message": "Region, page $1",
+    "description": "What the popover header and a history row show for a side question about a region the user drew on a PDF page, where there is no quoted text. $1 is the page number."
+  },
+  "readerSelectRegion": {
+    "message": "Select region",
+    "description": "Tooltip/accessible name of the PDF reader toolbar button that turns on a crosshair mode: the user then drags a rectangle on a page to ask about a figure, table or scanned text."
   }
 }

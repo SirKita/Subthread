@@ -5,11 +5,13 @@ import { CONFIG } from '../../../tests/ui-harness';
 import type { Block } from '../api/claude-client';
 import { GROUNDING_SEARCH } from '../api/prompts';
 import type { assembleContext, ContextInput, DocumentContextParts } from './document-context';
+import type { PageImage } from './page-image';
 import { createDocumentSurface, type DocumentSurfaceHost } from './document-surface';
 import type { DocumentContext } from './selection';
 
 const DOC_ID = 'a'.repeat(64);
 const ctxOf = (highlight = 'attention', page = 14): DocumentContext => ({
+  kind: 'text',
   highlight,
   page,
   rects: [[50, 100, 250, 114]],
@@ -59,10 +61,19 @@ function setup(options: { partial?: boolean; docId?: string | null } = {}) {
     onViewChange: vi.fn(() => stop),
     showPending: vi.fn(),
   };
+  const renderRegion = vi.fn(async (_doc: PDFDocumentProxy, page: number): Promise<PageImage> => ({
+    page,
+    mediaType: 'image/webp',
+    data: 'CROP',
+    width: 400,
+    height: 200,
+    tokens: 120,
+  }));
   return {
-    surface: createDocumentSurface(host, { assemble, debug }),
+    surface: createDocumentSurface(host, { assemble, debug, renderRegion }),
     assemble,
     debug,
+    renderRegion,
     host,
     stop,
     open,
@@ -78,6 +89,7 @@ describe('createDocumentSurface', () => {
       pageCount: 68,
       currentPage: 14,
       stop: 5,
+      selectionImages: 0,
     });
     await surface.buildRequest(ctxOf(), 'explain', undefined, { ...CONFIG, readerContext: 5 }, []);
     expect(assemble.mock.calls[1]![0].stop).toBe('all');
@@ -190,6 +202,54 @@ describe('createDocumentSurface', () => {
     const listener = vi.fn();
     expect(surface.onViewChange!(listener)).toBe(stop);
     expect(host.onViewChange).toHaveBeenCalledExactlyOnceWith(listener);
+  });
+
+  it('a region is sent as a picture of it, after the pages, and takes an image place', async () => {
+    const { surface, assemble, renderRegion, debug } = setup();
+    const ctx: DocumentContext = {
+      kind: 'region',
+      highlight: 'Region, page 14',
+      page: 14,
+      rects: [[72, 500, 300, 640]],
+      docId: DOC_ID,
+    };
+    const request = await surface.buildRequest(ctx, 'explain', undefined, CONFIG, []);
+    expect(assemble.mock.calls[0]![0]).toMatchObject({ currentPage: 14, selectionImages: 1 });
+    expect(renderRegion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ numPages: 68 }),
+      14,
+      [72, 500, 300, 640],
+    );
+    const blocks = request.messages[0]!.content as Block[];
+    expect(blocks.map((block) => block.type)).toEqual([
+      'text',
+      'image',
+      'text',
+      'text',
+      'image',
+      'text',
+    ]);
+    expect(blocks[3]).toEqual({ type: 'text', text: 'Selected region (from page 14):' });
+    expect(blocks[4]).toMatchObject({ type: 'image', source: { data: 'CROP' } });
+    expect((blocks[5] as { text: string }).text).toBe(
+      '<selection page="14" kind="region">[sent as the image above]</selection>\n\nExplain the selected region as used in this document.',
+    );
+    // The label is for the popover header: it is not sent.
+    expect(JSON.stringify(request)).not.toContain('Region, page 14');
+
+    // A follow-up reuses the crop: one rendering per selection.
+    await surface.buildRequest(ctx, 'explain', 'And the axis?', CONFIG, [{ answer: 'A chart.' }]);
+    expect(renderRegion).toHaveBeenCalledTimes(1);
+
+    surface.onAnswer!(ctx, undefined);
+    expect(debug.mock.calls.at(-1)![1]).toMatchObject({ images: 2, pages: 1 });
+  });
+
+  it('a text selection asks for no image place and renders no region', async () => {
+    const { surface, assemble, renderRegion } = setup();
+    await surface.buildRequest(ctxOf(), 'explain', undefined, CONFIG, []);
+    expect(assemble.mock.calls[0]![0].selectionImages).toBe(0);
+    expect(renderRegion).not.toHaveBeenCalled();
   });
 
   it('hands the selection the UI is about to the reader, to be drawn on the page', () => {

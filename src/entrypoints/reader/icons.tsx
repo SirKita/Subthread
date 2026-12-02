@@ -123,3 +123,11 @@ export const FileIcon = () => (
     <path d="M9 2.5V5.5h3" />
   </Icon>
 );
+
+/** A dashed frame with a crosshair: drag a rectangle on the page. */
+export const Region = () => (
+  <Icon>
+    <path d="M2.5 5V3.5a1 1 0 0 1 1-1H5M8 2.5h1.5M12.5 2.5a1 1 0 0 1 1 1V5M13.5 8v1M2.5 8v1.5M2.5 12.5a1 1 0 0 0 1 1H5M8 13.5h1" />
+    <path d="M12.5 10.5v4M10.5 12.5h4" />
+  </Icon>
+);

@@ -6,11 +6,16 @@
 export type PdfRect = [number, number, number, number];
 
 export interface DocumentContext {
-  /** The selected text, whitespace collapsed. */
+  /** A passage of page text, or a rectangle the user drew on a page (region.ts). */
+  kind: 'text' | 'region';
+  /**
+   * The selected text, whitespace collapsed. For a region, which quotes nothing, the label the
+   * popover and the history show in its place ("Region, page 14").
+   */
   highlight: string;
   /** 1-based page the selection starts on. */
   page: number;
-  /** Where the selection lies on that page, in PDF points (independent of zoom). */
+  /** Where the selection lies on that page, in PDF points (independent of zoom). One for a region. */
   rects: PdfRect[];
   /** The document the selection was made in (see doc-id.ts). */
   docId: string;
@@ -73,5 +78,5 @@ export function extractSelection(
     return middle >= pageBox.top && middle <= pageBox.bottom;
   });
 
-  return { highlight, page, rects: host.toPdfRects(page, onPage), docId };
+  return { kind: 'text', highlight, page, rects: host.toPdfRects(page, onPage), docId };
 }

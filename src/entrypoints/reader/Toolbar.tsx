@@ -15,6 +15,7 @@ import {
   Minus,
   Moon,
   Plus,
+  Region,
   Sun,
 } from './icons';
 import { Menu, type MenuItem } from './Menu';
@@ -32,6 +33,9 @@ interface Props {
   onZoom: (zoom: Zoom) => void;
   onSpread: (spread: Spread) => void;
   onTheme: () => void;
+  /** The crosshair mode of "Select region" is on. */
+  regionMode: boolean;
+  onRegion: () => void;
   onOpen: () => void;
   onSettings: () => void;
   /** A menu choice or page entry is finished: give the keyboard back to the document. */
@@ -140,6 +144,14 @@ export function Toolbar(props: Props) {
       </div>
 
       <div class="rd-group rd-end">
+        <IconButton
+          label={t('readerSelectRegion')}
+          disabled={none}
+          pressed={props.regionMode}
+          onClick={props.onRegion}
+        >
+          <Region />
+        </IconButton>
         <Menu<Spread>
           label={t('readerViewMenu')}
           items={spreadItems()}
@@ -170,15 +182,18 @@ export function Toolbar(props: Props) {
 function IconButton(props: {
   label: string;
   disabled?: boolean;
+  /** For a button that switches a mode on and off: whether it is on. */
+  pressed?: boolean;
   onClick: () => void;
   children: preact.ComponentChildren;
 }) {
   return (
     <button
       type="button"
-      class="rd-button"
+      class={`rd-button${props.pressed ? ' rd-pressed' : ''}`}
       title={props.label}
       aria-label={props.label}
+      aria-pressed={props.pressed}
       disabled={props.disabled}
       onClick={props.onClick}
     >

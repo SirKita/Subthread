@@ -17,6 +17,7 @@ import {
 } from '../../tests/ui-harness';
 import { listThreads } from '../lib/history/store';
 import { App } from './App';
+import { createUiController } from './controller';
 import { Popover } from './Popover';
 import type { Surface, SurfaceRequest } from './surface';
 
@@ -335,6 +336,60 @@ describe('shared UI on a second surface', () => {
       await pressKey(document, 'Escape');
       expect(ui.query('.st-popover')).toBeNull();
       expect(last()).toBeNull();
+    });
+
+    it('a select command from the page shows the toolbar for that context, without a selection', async () => {
+      const controller = createUiController<DocContext>();
+      const onActiveContext = vi.fn();
+      const surface = documentSurface({
+        adapter: { extract: vi.fn((): DocContext | null => null) },
+        onActiveContext,
+      });
+      const ui = await mountLight(h(App<DocContext>, { surface, controller }));
+      const region: DocContext = { highlight: 'Region, page 3', page: 3, docId: 'doc-1' };
+
+      await act(() => controller.send({ type: 'select', ctx: region, rect: RECT }));
+      expect(ui.query('.st-toolbar')).not.toBeNull();
+      await vi.waitFor(() => expect(onActiveContext.mock.calls.at(-1)?.[0]).toBe(region));
+
+      // No text is selected: a selectionchange must not take this toolbar away.
+      vi.spyOn(window, 'getSelection').mockReturnValue({
+        isCollapsed: true,
+        rangeCount: 0,
+      } as unknown as Selection);
+      await act(() => void document.dispatchEvent(new Event('selectionchange')));
+      expect(ui.query('.st-toolbar')).not.toBeNull();
+
+      await act(() =>
+        ui.root.querySelectorAll<HTMLButtonElement>('.st-toolbar button')[0]!.click(),
+      );
+      expect(ui.query('.st-popover')).not.toBeNull();
+      expect(ui.query('.st-highlight')!.textContent).toBe('Region, page 3');
+      await vi.waitFor(() =>
+        expect(vi.mocked(surface.buildRequest).mock.calls[0]?.[0]).toBe(region),
+      );
+    });
+
+    it('a toolbar born from a text selection still goes when the selection collapses', async () => {
+      const ui = await mountLight(h(App<DocContext>, { surface: documentSurface() }));
+      await showToolbar(ui);
+      vi.spyOn(window, 'getSelection').mockReturnValue({
+        isCollapsed: true,
+        rangeCount: 0,
+      } as unknown as Selection);
+      await act(() => void document.dispatchEvent(new Event('selectionchange')));
+      expect(ui.query('.st-toolbar')).toBeNull();
+    });
+
+    it('an outside click closes a toolbar the page asked for', async () => {
+      const controller = createUiController<DocContext>();
+      const ui = await mountLight(h(App<DocContext>, { surface: documentSurface(), controller }));
+      await act(() => controller.send({ type: 'select', ctx: DOC_CTX, rect: RECT }));
+      expect(ui.query('.st-toolbar')).not.toBeNull();
+      await act(
+        () => void document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })),
+      );
+      expect(ui.query('.st-toolbar')).toBeNull();
     });
 
     it('onActiveContext is cleared when the toolbar goes away unused, and on unmount', async () => {

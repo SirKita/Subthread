@@ -30,6 +30,9 @@ import {
 } from '../../lib/reader/files';
 import { MarksLayer } from '../../lib/reader/marks-layer';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
+import { regionContext } from '../../lib/reader/region';
+import { RegionSelect } from '../../lib/reader/region-select';
+import type { DocumentContext } from '../../lib/reader/selection';
 import { nextTheme, resolveTheme } from '../../lib/reader/theme';
 import { createDocumentSurface } from '../../lib/reader/document-surface';
 import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
@@ -90,6 +93,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   const [theme, setTheme] = useState<ReaderTheme>(initialTheme);
   const [systemDark, setSystemDark] = useState(() => systemDarkQuery().matches);
   const [dragging, setDragging] = useState(false);
+  /** The crosshair mode of "Select region" is on. */
+  const [regionMode, setRegionMode] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -99,7 +104,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   const docIdRef = useRef<string | null>(null);
   const docNameRef = useRef<string | null>(null);
   /** The shared Explain / Ask toolbar and popover, mounted over the reader. */
-  const uiRef = useRef<MountedUi | null>(null);
+  const uiRef = useRef<MountedUi<DocumentContext> | null>(null);
+  const regionRef = useRef<RegionSelect | null>(null);
   /**
    * The open document's file handle. Chrome keeps read access to a file only while some page
    * still holds a handle to it, so holding it here keeps access alive for as long as the
@@ -174,13 +180,29 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         showPending: (ctx) =>
           marks.set(
             ctx
-              ? [{ id: 'pending', page: ctx.page, kind: 'text', rects: ctx.rects, pending: true }]
+              ? [{ id: 'pending', page: ctx.page, kind: ctx.kind, rects: ctx.rects, pending: true }]
               : [],
           ),
       }),
       { theme: resolveTheme(theme, systemDark) },
     );
     uiRef.current = ui;
+
+    // "Select region": a rectangle dragged on a page gets the same toolbar a text selection gets.
+    const region = new RegionSelect(containerRef.current!, {
+      onModeChange: setRegionMode,
+      onPick: ({ page, box }) => {
+        const docId = docIdRef.current;
+        const [rect] = viewer.toPdfRects(page, [box]);
+        if (!docId || !rect) return;
+        ui.select(regionContext(docId, page, rect), {
+          ...box,
+          width: box.right - box.left,
+          height: box.bottom - box.top,
+        });
+      },
+    });
+    regionRef.current = region;
 
     const flush = (): void => {
       if (document.visibilityState === 'hidden') saver.flush();
@@ -194,6 +216,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       document.removeEventListener('visibilitychange', flush);
       window.removeEventListener('pagehide', saver.flush);
       saver.flush();
+      region.destroy();
       ui.unmount();
       marks.destroy();
       viewer.destroy();
@@ -260,6 +283,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       // Replace what is on screen. The old position is saved before its document goes, and a
       // popover about the old document closes with it.
       saverRef.current?.flush();
+      regionRef.current?.cancel();
       uiRef.current?.reset();
       viewer.close();
       void loadedRef.current?.destroy();
@@ -428,6 +452,15 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     // eslint note: the handlers reach state through refs, so one registration is enough.
   }, []);
 
+  /** The toolbar button: into the crosshair mode, or out of it again. */
+  function toggleRegionMode(): void {
+    const region = regionRef.current;
+    if (!region || !viewerRef.current?.hasDocument) return;
+    // A text selection left on the page would only confuse what is being asked about.
+    if (!region.active) window.getSelection()?.removeAllRanges();
+    region.toggle();
+  }
+
   function cycleTheme(): void {
     const next = nextTheme(theme, systemDark);
     setTheme(next);
@@ -452,6 +485,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         onZoom={(zoom) => viewerRef.current?.setZoom(zoom)}
         onSpread={(spread) => viewerRef.current?.setSpread(spread)}
         onTheme={cycleTheme}
+        regionMode={regionMode}
+        onRegion={toggleRegionMode}
         onOpen={() => void chooseFile()}
         onSettings={sendOpenOptions}
         onDone={() => viewerRef.current?.focus()}

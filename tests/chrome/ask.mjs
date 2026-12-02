@@ -874,6 +874,159 @@ export async function run() {
       },
     );
 
+    // ---------- region select ----------
+    const regionMode = () =>
+      reader.evaluate(`({
+        on: document.querySelector('.rd-viewer').classList.contains('rd-region-mode'),
+        pressed: [...document.querySelectorAll('.rd-toolbar button')].find((b) => b.title === 'Select region')?.getAttribute('aria-pressed'),
+        band: !!document.querySelector('.rd-region-band'),
+      })`);
+    /** Drag a rectangle with the real mouse; `during` runs while the button is still down. */
+    const dragBox = async (from, to, during) => {
+      await reader.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: from.x,
+        y: from.y,
+        button: 'none',
+        buttons: 0,
+      });
+      await reader.mouse('mousePressed', from.x, from.y);
+      for (let i = 1; i <= 6; i++) {
+        await reader.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: from.x + ((to.x - from.x) * i) / 6,
+          y: from.y + ((to.y - from.y) * i) / 6,
+          button: 'left',
+          buttons: 1,
+        });
+      }
+      const seen = during ? await during() : null;
+      await reader.mouse('mouseReleased', to.x, to.y);
+      await sleep(250);
+      return seen;
+    };
+    /** A copy of a request body for the status report: text shortened, image data elided. */
+    const writeSample = (name, body) => {
+      const sample = JSON.parse(JSON.stringify(body));
+      for (const block of sample.messages[0].content) {
+        if (block.type === 'image')
+          block.source.data = `[${block.source.data.length} base64 characters]`;
+        else block.text = block.text.replace(/(<page number="\d+">[^<]{60})[^<]*/g, '$1 […]');
+      }
+      writeFileSync(resolve(workDir, name), JSON.stringify(sample, null, 2));
+    };
+
+    await check(
+      'Select region on a scanned page: crosshair, drag, Explain; stable context first, crop last',
+      async () => {
+        await tidy();
+        await goToPage(reader, 2);
+        await reader.waitFor(rendered(2), { label: 'page 2 painted', timeout: 15000 });
+        await sleep(500);
+        const page = await reader.rect('.pdfViewer .page[data-page-number="2"] .canvasWrapper');
+        const from = { x: page.x + 120, y: Math.max(page.y, 50) + 60 };
+        const to = { x: from.x + 300, y: from.y + 160 };
+
+        // Escape leaves the mode; a slip of a few pixels is ignored and the mode stays on.
+        await clickText(reader, '.rd-toolbar button', 'Select region');
+        const on = await regionMode();
+        const cursor = await reader.evaluate(
+          `getComputedStyle(document.querySelector('.pdfViewer .page[data-page-number="2"] canvas')).cursor`,
+        );
+        await reader.key('Escape', { code: 'Escape', keyCode: 27 });
+        const afterEscape = await regionMode();
+        await clickText(reader, '.rd-toolbar button', 'Select region');
+        await dragBox(from, { x: from.x + 8, y: from.y + 8 });
+        const afterSlip = {
+          ...(await regionMode()),
+          toolbar: await reader.evaluate(shown('.st-toolbar')),
+        };
+
+        const before = calls.length;
+        const mid = await dragBox(from, to, regionMode);
+        await reader.waitFor(shown('.st-toolbar'), { label: 'toolbar after drag', timeout: 5000 });
+        const afterPick = await regionMode();
+        const toolbar = await uiRect('.st-toolbar');
+        const outline = await reader.evaluate(`(() => {
+          const e = document.querySelector('.pdfViewer .page[data-page-number="2"] .rd-marks .rd-mark-outline');
+          if (!e) return null;
+          const b = e.getBoundingClientRect();
+          return { x: b.left, y: b.top, w: b.width, h: b.height, pending: e.dataset.pending };
+        })()`);
+        const selectedText = await reader.evaluate(`getSelection().toString().length`);
+        await clickIn('.st-toolbar button', 'Explain');
+        await answered(1);
+        const header = (await uiText('.st-highlight'))[0];
+        const answer = (await uiText('.st-answer'))[0];
+        await reader.screenshot(resolve(shots, '43-ask-region.png'));
+
+        const body = calls.at(-1).body;
+        const message = firstMessage(body);
+        const crop = await decode(message.content.at(-2));
+        const counters = (await reader.evaluate(`window.__debug`)).at(-1)[1];
+        expect(
+          on.on && on.pressed === 'true' && cursor === 'crosshair',
+          'the button turns on a crosshair mode: ' + JSON.stringify(on) + ' ' + cursor,
+        );
+        expect(!afterEscape.on && afterEscape.pressed === 'false', 'Escape cancels the mode');
+        expect(afterSlip.on && !afterSlip.toolbar, 'a box under 12 px is ignored, the mode stays');
+        expect(mid.band, 'a band follows the drag');
+        expect(!afterPick.on && !afterPick.band, 'the mode ends when the box is released');
+        expect(selectedText === 0, 'no text was selected by the drag');
+        expect(
+          toolbar.y >= to.y && toolbar.y - to.y < 20,
+          `the toolbar is anchored under the box: ${toolbar.y} against ${to.y}`,
+        );
+        expect(
+          outline &&
+            outline.pending === 'true' &&
+            near(outline.x, from.x, 3) &&
+            near(outline.y, from.y, 3) &&
+            near(outline.w, 300, 4) &&
+            near(outline.h, 160, 4),
+          'the region is outlined on the page while it is asked about: ' + JSON.stringify(outline),
+        );
+        expect(calls.length === before + 1 && answer === ANSWER.join(''), 'an answer streamed');
+        expect(header === 'Region, page 2', 'the header names the region: ' + header);
+        expect(
+          JSON.stringify(message.kinds) === '["text","image","text","text","image","text"]',
+          'page image, document, then label, crop and selection: ' + message.kinds,
+        );
+        expect(
+          message.content[0].text === 'Page 2 (the page the user is reading):' &&
+            message.text.startsWith('<document name="scanned.pdf" pages="3">') &&
+            message.text.includes(
+              '<page number="2" scanned="true">[sent as an image above]</page>',
+            ),
+          'the stable context comes first',
+        );
+        expect(
+          JSON.stringify(message.breakpoints) === '[2,5]',
+          'breakpoints on the document block and on the last block: ' + message.breakpoints,
+        );
+        expect(
+          message.content.at(-3).text === 'Selected region (from page 2):' &&
+            message.selection ===
+              '<selection page="2" kind="region">[sent as the image above]</selection>\n\nExplain the selected region as used in this document.',
+          'label, crop and the selection tag with the region instruction: ' + message.selection,
+        );
+        expect(
+          crop.format === 'webp' && near(crop.width / crop.height, 300 / 160, 0.03),
+          `the crop is a WebP with the proportions of the box: ${crop.width} x ${crop.height}`,
+        );
+        expect(
+          Math.max(crop.width, crop.height) <= 1568 && crop.width > 600,
+          'rendered from the PDF, sharper than the screen, long edge at most 1568',
+        );
+        expect(crop.min < 140, 'the crop shows the scanned lines, not a blank box');
+        expect(body.system === SYSTEM, 'the same system prompt');
+        expect(counters.images === 2 && counters.pages === 3, 'counters: page image and crop');
+        report.regionRequest = { bytes: calls.at(-1).bodyBytes, crop };
+        writeSample('ask-region-request.json', body);
+        return { crop, outline, bodyBytes: calls.at(-1).bodyBytes };
+      },
+    );
+
     await check('a 3-page window in a long document says which pages are included', async () => {
       await tidy();
       await setSettings({ readerContext: 1 });

@@ -4,15 +4,22 @@
 // stylesheet in a plain shadow root.
 import { h, render } from 'preact';
 import { App } from './App';
+import { createUiController } from './controller';
 import { HOST_TAG } from './dom';
 import styles from './styles.css?inline';
 import type { Surface, SurfaceContext } from './surface';
+import type { AnchorRect } from './types';
 
 /** A theme to force on the UI; null lets it follow the OS, as on claude.ai. */
 export type ForcedTheme = 'light' | 'dark' | null;
 
-export interface MountedUi {
+export interface MountedUi<C extends SurfaceContext = SurfaceContext> {
   host: HTMLElement;
+  /**
+   * Offer Explain / Ask for a context the page made itself (a region drawn on a PDF page),
+   * with the toolbar anchored at `rect`, as if `ctx` had just been selected there.
+   */
+  select(ctx: C, rect: AnchorRect): void;
   /** Force light or dark (the reader's own theme), or pass null to follow the OS. */
   setTheme(theme: ForcedTheme): void;
   /**
@@ -26,7 +33,7 @@ export interface MountedUi {
 export function mountUi<C extends SurfaceContext>(
   surface: Surface<C>,
   options: { theme?: ForcedTheme; parent?: HTMLElement } = {},
-): MountedUi {
+): MountedUi<C> {
   const host = document.createElement(HOST_TAG);
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
@@ -43,11 +50,13 @@ export function mountUi<C extends SurfaceContext>(
   (options.parent ?? document.body).appendChild(host);
   // A new key makes Preact discard the old App and its state, and mount a fresh one.
   let generation = 0;
-  const draw = (): void => render(h(App<C>, { surface, key: generation }), container);
+  const controller = createUiController<C>();
+  const draw = (): void => render(h(App<C>, { surface, controller, key: generation }), container);
   draw();
 
   return {
     host,
+    select: (ctx, rect) => controller.send({ type: 'select', ctx, rect }),
     setTheme,
     reset() {
       generation++;

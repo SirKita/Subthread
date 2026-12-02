@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { Mode } from '../lib/api/prompts';
+import type { UiController } from './controller';
 import { isOwnUiEvent, isSelectionInOwnUi } from './dom';
 import { Popover } from './Popover';
 import type { Surface, SurfaceContext } from './surface';
@@ -12,6 +13,8 @@ const SELECTION_DEBOUNCE_MS = 100;
 interface ToolbarState<C> {
   ctx: C;
   rect: AnchorRect;
+  /** Born from a text selection (and gone with it), not from a command of the page. */
+  fromSelection: boolean;
 }
 
 type PopoverState<C> =
@@ -21,9 +24,11 @@ type PopoverState<C> =
 interface Props<C extends SurfaceContext> {
   /** The page this UI runs on: selection adapter, request builder, history, guard mode. */
   surface: Surface<C>;
+  /** Commands from the page (see controller.ts). Absent on claude.ai. */
+  controller?: UiController<C>;
 }
 
-export function App<C extends SurfaceContext>({ surface }: Props<C>) {
+export function App<C extends SurfaceContext>({ surface, controller }: Props<C>) {
   const [toolbar, setToolbar] = useState<ToolbarState<C> | null>(null);
   const [popover, setPopover] = useState<PopoverState<C> | null>(null);
   // What the open popover is about; it changes when a saved thread is opened inside it.
@@ -58,7 +63,7 @@ export function App<C extends SurfaceContext>({ surface }: Props<C>) {
         setToolbar(null);
         return;
       }
-      setToolbar({ ctx, rect: snapshotRect(rect) });
+      setToolbar({ ctx, rect: snapshotRect(rect), fromSelection: true });
     };
 
     const onMouseUp = (event: MouseEvent) => {
@@ -69,7 +74,10 @@ export function App<C extends SurfaceContext>({ surface }: Props<C>) {
 
     const onSelectionChange = () => {
       const selection = window.getSelection();
-      if (!selection || selection.isCollapsed) setToolbar(null);
+      if (!selection || selection.isCollapsed) {
+        // A toolbar the page asked for has no selection to lose.
+        setToolbar((current) => (current?.fromSelection ? null : current));
+      }
     };
 
     const onMouseDown = (event: MouseEvent) => {
@@ -113,6 +121,16 @@ export function App<C extends SurfaceContext>({ surface }: Props<C>) {
       stopViewChanges?.();
     };
   }, [surface]);
+
+  useEffect(
+    () =>
+      controller?.subscribe((command) => {
+        // 'select': the same toolbar a text selection gets, for a context the page made.
+        setPopover(null);
+        setToolbar({ ctx: command.ctx, rect: command.rect, fromSelection: false });
+      }),
+    [controller],
+  );
 
   const openPopover = (mode: Mode) => {
     if (!toolbar) return;

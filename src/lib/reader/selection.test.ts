@@ -83,6 +83,7 @@ describe('extractSelection', () => {
       host,
     );
     expect(ctx).toEqual({
+      kind: 'text',
       highlight: 'attention mechanism',
       page: 14,
       rects: [[50, 1120, 250, 1134]],

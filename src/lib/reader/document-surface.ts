@@ -1,5 +1,6 @@
 // The PDF reader as a Surface for the shared toolbar and popover: a selection in a page's text
-// layer becomes the context, and a request carries a window of pages around it.
+// layer, or a region drawn on a page, becomes the context, and a request carries a window of
+// pages around it.
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { Usage } from '../api/claude-client';
 import { buildDocumentRequest, type DocumentSelection } from '../api/document-prompts';
@@ -7,9 +8,10 @@ import { t } from '../i18n';
 import { readerContextStop } from '../storage/settings';
 import type { Surface } from '../../ui/surface';
 import { assembleContext, type ContextDeps, type DocumentContextParts } from './document-context';
-import { measurePageImage, renderPageImage } from './page-image';
+import { measurePageImage, renderPageImage, type PageImage } from './page-image';
 import { createPageImageCache, type PageImageCache } from './page-image-cache';
 import { readPageText } from './page-text';
+import { renderRegionImage } from './region';
 import { extractSelection, type DocumentContext, type PdfRect } from './selection';
 
 /** The document on screen. */
@@ -60,9 +62,11 @@ export function createDocumentSurface(
     assemble?: typeof assembleContext;
     debug?: (label: string, counters: Record<string, number>) => void;
     images?: PageImageCache;
+    renderRegion?: (doc: PDFDocumentProxy, page: number, rect: PdfRect) => Promise<PageImage>;
   } = {},
 ): Surface<DocumentContext> {
   const assemble = options.assemble ?? assembleContext;
+  const renderRegion = options.renderRegion ?? renderRegionImage;
   const debug = options.debug ?? ((label, counters) => console.debug(label, counters));
   const images = options.images ?? createPageImageCache();
 
@@ -77,11 +81,23 @@ export function createDocumentSurface(
     source: OpenDocumentSource,
     stop: number | 'all',
   ): Promise<Prepared> {
+    const rect = ctx.kind === 'region' ? ctx.rects[0] : undefined;
+    if (ctx.kind === 'region' && !rect) throw new Error('reader: a region without a rectangle');
     const parts = await assemble(
-      { name: source.name, pageCount: source.doc.numPages, currentPage: ctx.page, stop },
+      {
+        name: source.name,
+        pageCount: source.doc.numPages,
+        currentPage: ctx.page,
+        stop,
+        // The picture of the region is one of the request's 20 images.
+        selectionImages: rect ? 1 : 0,
+      },
       pdfContextDeps(source, images),
     );
-    return { parts, selection: { kind: 'text', page: ctx.page, highlight: ctx.highlight } };
+    const selection: DocumentSelection = rect
+      ? { kind: 'region', page: ctx.page, image: await renderRegion(source.doc, ctx.page, rect) }
+      : { kind: 'text', page: ctx.page, highlight: ctx.highlight };
+    return { parts, selection };
   }
 
   function preparedFor(ctx: DocumentContext, stop: number | 'all'): Promise<Prepared> {
@@ -109,7 +125,10 @@ export function createDocumentSurface(
     },
     async buildRequest(ctx, mode, question, config, sideThread) {
       const { parts, selection } = await preparedFor(ctx, readerContextStop(config.readerContext));
-      sent.set(ctx, { images: parts.imageCount, pages: parts.pages.length });
+      sent.set(ctx, {
+        images: parts.imageCount + (selection.kind === 'region' ? 1 : 0),
+        pages: parts.pages.length,
+      });
       const request = buildDocumentRequest(
         parts,
         selection,

@@ -18,6 +18,7 @@
   --rd-page-edge: rgba(0, 0, 0, 0.12);
   --rd-selection: rgb(0 90 255 / 0.22);
   --rd-mark-tint: rgb(255 196 0 / 0.3);
+  --rd-mark-line: rgb(204 136 0 / 0.95);
 }
 
 :root[data-theme='dark'] {
@@ -36,6 +37,7 @@
   /* Brighter than pdf.js's default so a selection stays visible on a darkened page. */
   --rd-selection: rgb(110 160 255 / 0.4);
   --rd-mark-tint: rgb(255 214 102 / 0.26);
+  --rd-mark-line: rgb(255 214 102 / 0.9);
 }
 
 html,
@@ -129,6 +131,12 @@ body {
 .rd-button[aria-expanded='true'] {
   opacity: 1;
   background: var(--rd-hover);
+}
+
+/* A button that switches a mode on (Select region): on. */
+.rd-button.rd-pressed {
+  color: var(--rd-accent);
+  background: var(--rd-accent-soft);
 }
 
 .rd-button:disabled {
@@ -531,4 +539,34 @@ body {
   box-sizing: border-box;
   border-radius: 2px;
   background: var(--rd-mark-tint);
+}
+
+/* A region the user drew: a thin frame, nothing over the figure itself. */
+.rd-mark-outline {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid var(--rd-mark-line);
+  border-radius: 2px;
+}
+
+/* "Select region" is on: a crosshair over the pages, and the page layers that would answer
+   the mouse themselves (text, links) stand back while the rectangle is drawn. */
+.rd-viewer.rd-region-mode,
+.rd-viewer.rd-region-mode .page,
+.rd-viewer.rd-region-mode .page * {
+  cursor: crosshair;
+  user-select: none;
+}
+
+.rd-viewer.rd-region-mode :is(.textLayer, .annotationLayer) {
+  pointer-events: none;
+}
+
+.rd-region-band {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--rd-accent);
+  background: var(--rd-accent-soft);
+  pointer-events: none;
 }
