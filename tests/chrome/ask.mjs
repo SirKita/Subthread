@@ -947,15 +947,24 @@ export async function run() {
         const notice = await uiText('.st-request-notice');
         const tags = pageTags(message.text);
         const [from, to] = [tags[0], tags.at(-1)];
+        // Phase 9: pages from elsewhere that mention the selection follow the document block.
+        const related = pageTags(message.related ?? '');
         await reader.screenshot(resolve(shots, '42-ask-partial-notice.png'));
         expect(
           notice.length === 1 &&
-            notice[0] === `Document too large to send whole. Used pages ${from}–${to}.`,
-          'one muted line that names the range used: ' + notice,
+            notice[0] ===
+              `Document too large to send whole. Used pages ${from}–${to} and ${related.length} related pages.`,
+          'one muted line that names the range used and counts the related pages: ' + notice,
         );
         expect(
-          message.text.includes(`[Only pages ${from}–${to} of 600 are included.]`),
+          message.text.includes(
+            `[Pages ${from}–${to} of 600 are included in full. Related pages from elsewhere follow the document.]`,
+          ),
           'the request says the same range',
+        );
+        expect(
+          related.length > 2 && related.every((n) => n < from || n > to),
+          'related pages come from outside the range: ' + related.slice(0, 6),
         );
         expect(
           tags.length === to - from + 1 && tags.length > 40 && from < 300 && to > 300,
@@ -968,14 +977,14 @@ export async function run() {
         );
         expect(message.images.length === 1, 'one image, the current page');
         const counters = (await reader.evaluate(`window.__debug`)).at(-1)[1];
-        expect(counters.pages === tags.length && counters.images === 1, 'counters match');
-        // Text was extracted for the pages sent and for the one page that no longer fit.
+        expect(
+          counters.pages === tags.length + related.length && counters.images === 1,
+          'counters match',
+        );
+        // Phase 9: at this stop the text of the whole document is read, to find related pages.
         const openDoc = await reader.evaluate(`location.hash.replace('#doc=', '')`);
         const cached = (await pageTexts()).filter((t) => t.docId === openDoc).length;
-        expect(
-          cached === tags.length + 1,
-          `no page beyond the first that does not fit was read: ${cached} for ${tags.length}`,
-        );
+        expect(cached === 600, `the text of every page is in the cache: ${cached}`);
         report.timings = { ...(report.timings ?? {}), wholeDocumentPartialMs: ms };
         report.topStop = { from, to, pages: tags.length, bodyBytes: calls.at(-1).bodyBytes };
         return { ms, from, to, pages: tags.length, pagesRead: cached };

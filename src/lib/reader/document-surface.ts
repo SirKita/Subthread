@@ -7,12 +7,20 @@ import { buildDocumentRequest, type DocumentSelection } from '../api/document-pr
 import { t } from '../i18n';
 import { readerContextStop } from '../storage/settings';
 import type { Surface } from '../../ui/surface';
-import { assembleContext, type ContextDeps, type DocumentContextParts } from './document-context';
+import {
+  assembleContext,
+  assembleRelatedContext,
+  type ContextDeps,
+  type ContextInput,
+  type DocumentContextParts,
+} from './document-context';
 import type { DocumentHistory } from './document-history';
+import type { FullText } from './full-text';
 import { measurePageImage, renderPageImage, type PageImage } from './page-image';
 import { createPageImageCache, type PageImageCache } from './page-image-cache';
 import { readPageText } from './page-text';
 import { renderRegionImage } from './region';
+import { relatedQuery } from './related';
 import { extractSelection, type DocumentContext, type PdfRect } from './selection';
 
 /** The document on screen. */
@@ -47,6 +55,16 @@ export function pdfContextDeps(source: OpenDocumentSource, images: PageImageCach
   };
 }
 
+/** The line under an answer that says how much of a too large document was used. */
+export function partialNotice(parts: DocumentContextParts): string {
+  const range = [String(parts.first), String(parts.last)];
+  const related = parts.related?.length ?? 0;
+  if (related === 0) return t('readerContextPartial', range);
+  return related === 1
+    ? t('readerContextPartialRelatedOne', range)
+    : t('readerContextPartialRelated', [...range, String(related)]);
+}
+
 /** Everything a request about one selection is built from. */
 interface Prepared {
   parts: DocumentContextParts;
@@ -66,9 +84,18 @@ export function createDocumentSurface(
     renderRegion?: (doc: PDFDocumentProxy, page: number, rect: PdfRect) => Promise<PageImage>;
     /** Where finished threads are kept. Without it nothing is saved (tests). */
     history?: DocumentHistory;
+    /**
+     * The text of every page of the open document. With it, "Whole document" on a document
+     * that does not fit also sends related pages from elsewhere; without it (tests) such a
+     * document sends its nearby pages only.
+     */
+    fullText?: FullText;
+    assembleRelated?: typeof assembleRelatedContext;
   } = {},
 ): Surface<DocumentContext> {
   const assemble = options.assemble ?? assembleContext;
+  const assembleRelated = options.assembleRelated ?? assembleRelatedContext;
+  const fullText = options.fullText;
   const renderRegion = options.renderRegion ?? renderRegionImage;
   const history = options.history;
 
@@ -87,38 +114,78 @@ export function createDocumentSurface(
   const prepared = new WeakMap<DocumentContext, Promise<Prepared>>();
   const sent = new WeakMap<DocumentContext, { images: number; pages: number }>();
 
+  // What the popover says while a request is being put together (see Surface.onPreparing).
+  const preparing = new Set<(text: string | null) => void>();
+  const announce = (text: string | null): void => preparing.forEach((listener) => listener(text));
+
+  /**
+   * The pages for "Whole document" with the full text at hand. A question asked before the
+   * document has been read through waits for it, and the popover says how far the reading is.
+   */
+  async function wholeDocument(
+    ctx: DocumentContext,
+    source: OpenDocumentSource,
+    input: ContextInput,
+    all: FullText,
+    question: string | undefined,
+  ): Promise<DocumentContextParts> {
+    let texts;
+    try {
+      texts = await all.all(source, (done, total) =>
+        announce(done < total ? t('readerReadingDocument', [String(done), String(total)]) : null),
+      );
+    } finally {
+      announce(null);
+    }
+    // A region quotes nothing: only the question says what to look for.
+    const query = relatedQuery(ctx.kind === 'region' ? null : ctx.highlight, question);
+    return assembleRelated(input, pdfContextDeps(source, images), texts, query);
+  }
+
   async function prepare(
     ctx: DocumentContext,
     source: OpenDocumentSource,
     stop: number | 'all',
+    question: string | undefined,
   ): Promise<Prepared> {
     const rect = ctx.kind === 'region' ? ctx.rects[0] : undefined;
     if (ctx.kind === 'region' && !rect) throw new Error('reader: a region without a rectangle');
-    const parts = await assemble(
-      {
-        name: source.name,
-        pageCount: source.doc.numPages,
-        currentPage: ctx.page,
-        stop,
-        // The picture of the region is one of the request's 20 images.
-        selectionImages: rect ? 1 : 0,
-      },
-      pdfContextDeps(source, images),
-    );
+    const input: ContextInput = {
+      name: source.name,
+      pageCount: source.doc.numPages,
+      currentPage: ctx.page,
+      stop,
+      // The picture of the region is one of the request's 20 images.
+      selectionImages: rect ? 1 : 0,
+    };
+    const parts =
+      stop === 'all' && fullText
+        ? await wholeDocument(ctx, source, input, fullText, question)
+        : await assemble(input, pdfContextDeps(source, images));
     const selection: DocumentSelection = rect
       ? { kind: 'region', page: ctx.page, image: await renderRegion(source.doc, ctx.page, rect) }
       : { kind: 'text', page: ctx.page, highlight: ctx.highlight };
     return { parts, selection };
   }
 
-  function preparedFor(ctx: DocumentContext, stop: number | 'all'): Promise<Prepared> {
+  /**
+   * `question` is what is being asked when the context is first put together: related pages
+   * are chosen for the selection and that question, then kept for the follow-ups of the same
+   * popover (the first message must not change). A reopened thread is a new context object, so
+   * it chooses them again, for its stored quote and the new question.
+   */
+  function preparedFor(
+    ctx: DocumentContext,
+    stop: number | 'all',
+    question: string | undefined,
+  ): Promise<Prepared> {
     let pending = prepared.get(ctx);
     if (pending) return pending;
     const source = host.current();
     if (!source || source.docId !== ctx.docId) {
       return Promise.reject(new Error('reader: the document of this selection is no longer open'));
     }
-    pending = prepare(ctx, source, stop);
+    pending = prepare(ctx, source, stop, question);
     prepared.set(ctx, pending);
     // A failed attempt is not remembered: asking again tries again.
     pending.catch(() => prepared.delete(ctx));
@@ -135,10 +202,15 @@ export function createDocumentSurface(
         }),
     },
     async buildRequest(ctx, mode, question, config, sideThread) {
-      const { parts, selection } = await preparedFor(ctx, readerContextStop(config.readerContext));
+      const { parts, selection } = await preparedFor(
+        ctx,
+        readerContextStop(config.readerContext),
+        question,
+      );
       sent.set(ctx, {
         images: parts.imageCount + (selection.kind === 'region' ? 1 : 0),
-        pages: parts.pages.length,
+        // The nearby pages and those from elsewhere.
+        pages: parts.pages.length + (parts.related?.length ?? 0),
       });
       const request = buildDocumentRequest(
         parts,
@@ -148,12 +220,11 @@ export function createDocumentSurface(
         config.webSearch,
         sideThread,
       );
-      return parts.partial
-        ? {
-            ...request,
-            notice: t('readerContextPartial', [String(parts.first), String(parts.last)]),
-          }
-        : request;
+      return parts.partial ? { ...request, notice: partialNotice(parts) } : request;
+    },
+    onPreparing(listener) {
+      preparing.add(listener);
+      return () => preparing.delete(listener);
     },
     // The history is that of the open document.
     historySourceId: () => host.current()?.docId,

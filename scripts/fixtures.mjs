@@ -425,7 +425,7 @@ if (args[0] === '--pages') {
   const pages = textPages(count);
   // --plant "<page>:<line>": that line replaces the second line of text on that page.
   for (let i = 3; i < args.length; i += 2) {
-    const [, page, line] = /^(d+):(.+)$/.exec(args[i + 1] ?? '') ?? [];
+    const [, page, line] = /^([0-9]+):(.+)$/.exec(args[i + 1] ?? '') ?? [];
     if (args[i] !== '--plant' || !page || Number(page) > count) {
       console.error('usage: ... --plant "<page>:<line of text>"');
       process.exit(1);

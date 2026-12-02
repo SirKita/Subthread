@@ -2,11 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { TOKEN_CEILING } from './context-plan';
 import {
   assembleContext,
+  assembleRelatedContext,
+  NEARBY_SHARE,
   SELECTION_RESERVE_TOKENS,
   type ContextDeps,
   type ContextInput,
 } from './document-context';
 import type { PageImage } from './page-image';
+import type { PageText } from './page-text';
+import { relatedQuery } from './related';
 
 const IMAGE_TOKENS = 2240;
 
@@ -226,5 +230,197 @@ describe('assembleContext: whole document', () => {
     const a = await assembleContext(first.input(200, 'all'), first.deps);
     const b = await assembleContext(second.input(200, 'all'), second.deps);
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+  });
+});
+
+describe('assembleRelatedContext: whole document with the full text at hand', () => {
+  // Round numbers: 200 tokens of text per page, 2,240 for the image of the current page, a
+  // ceiling of 10,000 and nothing set aside for the selection. With related pages the nearby
+  // window gets 6,500 and the related pages 3,500.
+  const LIMITS = { ceiling: 10_000, baseTokens: 0 };
+  const PAGE_TOKENS = 200;
+
+  /**
+   * `pageCount` pages of filler; `planted` puts a word on pages, `scanned` pages have no text.
+   */
+  function book(pageCount: number, planted: Record<number, string> = {}, scanned: number[] = []) {
+    const texts: PageText[] = Array.from({ length: pageCount }, (_, index) => {
+      const page = index + 1;
+      if (scanned.includes(page)) return { text: '', hasText: false };
+      const lead = `p${page} ${planted[page] ?? ''} `;
+      return { text: lead.padEnd(PAGE_TOKENS * 3.5, 'x'), hasText: true };
+    });
+    const deps = {
+      measureImage: vi.fn(async () => ({ tokens: IMAGE_TOKENS })),
+      renderImage: vi.fn(async (page: number): Promise<PageImage> => ({
+        page,
+        mediaType: 'image/webp',
+        data: `image-of-page-${page}`,
+        width: 1108,
+        height: 1568,
+        tokens: IMAGE_TOKENS,
+      })),
+    };
+    const input = (currentPage: number): ContextInput => ({
+      name: 'book.pdf',
+      pageCount,
+      currentPage,
+      stop: 'all',
+    });
+    const whole: ContextDeps = { ...deps, readText: async (page) => texts[page - 1]! };
+    return { texts, deps, input, whole };
+  }
+  const related = (parts: { related?: Array<{ page: number }> }): number[] | undefined =>
+    parts.related?.map((entry) => entry.page);
+
+  it('a document that fits is sent whole, exactly as before, with no related pages', async () => {
+    const { texts, deps, input, whole } = book(20);
+    const parts = await assembleRelatedContext(input(8), deps, texts, relatedQuery('p3'), LIMITS);
+    expect(parts).toEqual(await assembleContext(input(8), whole, LIMITS));
+    expect(parts.partial).toBe(false);
+    expect('related' in parts).toBe(false);
+    expect(numbers(parts.pages)).toHaveLength(20);
+  });
+
+  it('too large: 65% for the nearby window, the rest for related pages', async () => {
+    const { texts, deps, input, whole } = book(100, { 5: 'quasar', 77: 'quasar', 90: 'quasar' });
+    const parts = await assembleRelatedContext(
+      input(50),
+      deps,
+      texts,
+      relatedQuery('quasar'),
+      LIMITS,
+    );
+
+    // The nearby window is what assembleContext sends under 65% of the ceiling.
+    const nearby = await assembleContext(input(50), whole, { ...LIMITS, ceiling: 6500 });
+    expect(numbers(parts.pages)).toEqual(numbers(nearby.pages));
+    expect([parts.first, parts.last]).toEqual([nearby.first, nearby.last]);
+    expect(parts.partial).toBe(true);
+    // 2,240 + 21 pages of 200 = 6,440: one more page would pass 6,500.
+    expect(parts.pages).toHaveLength(21);
+    expect(nearby.estimatedTokens).toBe(6440);
+
+    // The first two pages of the document, then the pages that have the word.
+    expect(related(parts)).toEqual([1, 2, 5, 77, 90]);
+    expect(parts.related![2]!.text.startsWith('p5 quasar ')).toBe(true);
+    expect(parts.estimatedTokens).toBe(6440 + 5 * PAGE_TOKENS);
+    expect(parts.estimatedTokens).toBeLessThanOrEqual(LIMITS.ceiling);
+  });
+
+  it('related pages are added until their share is used', async () => {
+    // The word is on 30 pages far from page 50; the share of 3,500 holds 17 pages of 200.
+    const planted = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [i + 3, 'quasar']));
+    const { texts, deps, input } = book(100, planted);
+    const parts = await assembleRelatedContext(
+      input(70),
+      deps,
+      texts,
+      relatedQuery('quasar'),
+      LIMITS,
+    );
+    const pages = related(parts)!;
+    expect(pages).toHaveLength(17);
+    expect(pages.slice(0, 2)).toEqual([1, 2]);
+    expect(pages.every((page) => page < parts.first || page > parts.last)).toBe(true);
+    expect(pages).toEqual([...pages].sort((a, b) => a - b));
+    expect(parts.estimatedTokens).toBeLessThanOrEqual(LIMITS.ceiling);
+  });
+
+  it('nothing to look for: the share goes back to the nearby window, less the opening pages', async () => {
+    const { texts, deps, input, whole } = book(100, { 5: 'quasar' });
+    const parts = await assembleRelatedContext(input(50), deps, texts, relatedQuery(null), LIMITS);
+    // 10,000 less the 400 of pages 1 and 2: 2,240 + 36 pages of 200 = 9,440.
+    const wider = await assembleContext(input(50), whole, { ...LIMITS, ceiling: 9600 });
+    expect(numbers(parts.pages)).toEqual(numbers(wider.pages));
+    expect(parts.pages).toHaveLength(36);
+    expect(related(parts)).toEqual([1, 2]);
+    expect(parts.estimatedTokens).toBe(9440 + 2 * PAGE_TOKENS);
+  });
+
+  it('no match elsewhere is the same as nothing to look for', async () => {
+    const { texts, deps, input } = book(100, { 50: 'quasar', 49: 'quasar' });
+    const none = await assembleRelatedContext(
+      input(50),
+      deps,
+      texts,
+      relatedQuery('zebra'),
+      LIMITS,
+    );
+    // The word is in the document, but only inside the nearby window.
+    const near = await assembleRelatedContext(
+      input(50),
+      deps,
+      texts,
+      relatedQuery('quasar'),
+      LIMITS,
+    );
+    const empty = await assembleRelatedContext(input(50), deps, texts, relatedQuery(null), LIMITS);
+    for (const parts of [none, near]) {
+      expect(numbers(parts.pages)).toEqual(numbers(empty.pages));
+      expect(related(parts)).toEqual([1, 2]);
+    }
+  });
+
+  it('near the start the opening pages are in the window: nothing is related, the whole ceiling is used', async () => {
+    const { texts, deps, input, whole } = book(100);
+    const parts = await assembleRelatedContext(input(4), deps, texts, relatedQuery(null), LIMITS);
+    const asBefore = await assembleContext(input(4), whole, LIMITS);
+    expect(numbers(parts.pages)).toEqual(numbers(asBefore.pages));
+    expect(parts.first).toBe(1);
+    expect(related(parts)).toEqual([]);
+    expect(parts.estimatedTokens).toBe(asBefore.estimatedTokens);
+  });
+
+  it('the nearby window does not change with what was selected, as long as something matches', async () => {
+    const { texts, deps, input } = book(100, { 5: 'quasar', 77: 'pulsar', 90: 'quasar pulsar' });
+    const a = await assembleRelatedContext(input(50), deps, texts, relatedQuery('quasar'), LIMITS);
+    const b = await assembleRelatedContext(
+      input(50),
+      deps,
+      texts,
+      relatedQuery('pulsar', 'why?'),
+      LIMITS,
+    );
+    expect(b.pages).toEqual(a.pages);
+    expect([b.first, b.last, b.imageCount]).toEqual([a.first, a.last, a.imageCount]);
+    expect(related(a)).toEqual([1, 2, 5, 90]);
+    expect(related(b)).toEqual([1, 2, 77, 90]);
+  });
+
+  it('a page without a text layer is never a related page', async () => {
+    const { texts, deps, input } = book(100, { 77: 'quasar' }, [1, 90]);
+    const parts = await assembleRelatedContext(
+      input(50),
+      deps,
+      texts,
+      relatedQuery('quasar'),
+      LIMITS,
+    );
+    expect(related(parts)).toEqual([2, 77]);
+  });
+
+  it('measures and renders the current page once, whatever the number of passes', async () => {
+    const { texts, deps, input } = book(100, { 5: 'quasar' });
+    await assembleRelatedContext(input(50), deps, texts, relatedQuery(null), LIMITS);
+    expect(calls(deps.measureImage)).toEqual([50]);
+    expect(calls(deps.renderImage)).toEqual([50]);
+  });
+
+  it('with the real ceiling the nearby window keeps 65% of it', async () => {
+    expect(NEARBY_SHARE).toBe(0.65);
+    // 600 pages of 3,000 characters (858 tokens): far more than 90,000 tokens.
+    const texts: PageText[] = Array.from({ length: 600 }, (_, index) => ({
+      text: `p${index + 1} ${index === 39 ? 'quasar' : ''} `.padEnd(3000, 'x'),
+      hasText: true,
+    }));
+    const { deps } = book(1);
+    const input: ContextInput = { name: 'big.pdf', pageCount: 600, currentPage: 300, stop: 'all' };
+    const parts = await assembleRelatedContext(input, deps, texts, relatedQuery('quasar'));
+    const nearbyTokens = SELECTION_RESERVE_TOKENS + IMAGE_TOKENS + parts.pages.length * 858;
+    expect(nearbyTokens).toBeLessThanOrEqual(TOKEN_CEILING * NEARBY_SHARE);
+    expect(nearbyTokens + 858).toBeGreaterThan(TOKEN_CEILING * NEARBY_SHARE);
+    expect(related(parts)).toEqual([1, 2, 40]);
+    expect(parts.estimatedTokens).toBe(nearbyTokens + 3 * 858);
   });
 });

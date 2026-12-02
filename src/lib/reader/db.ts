@@ -251,6 +251,28 @@ export function putPageText(record: PageTextRecord): Promise<boolean> {
   });
 }
 
+/** The stored text of every page of a document that has been read so far, in page order. */
+export function getPageTexts(docId: string): Promise<PageTextRecord[]> {
+  return withStores('readonly', ({ pageText }) =>
+    result<PageTextRecord[]>(pageText.getAll(pagesOf(docId))),
+  );
+}
+
+/**
+ * Keep the text of several pages of one document in one transaction (reading a whole document
+ * in the background writes in batches). The same rule as putPageText: only for a document that
+ * is stored. Resolves false when nothing was kept.
+ */
+export function putPageTexts(docId: string, records: PageTextRecord[]): Promise<boolean> {
+  return withStores('readwrite', async ({ documents, pageText }) => {
+    if ((await result(documents.count(docId))) === 0) return false;
+    for (const record of records) {
+      if (record.docId === docId) await result(pageText.put(record));
+    }
+    return true;
+  });
+}
+
 /** How many pages of a document have their text stored. */
 export function countPageTexts(docId: string): Promise<number> {
   return withStores('readonly', ({ pageText }) => result(pageText.count(pagesOf(docId))));

@@ -72,6 +72,8 @@ export function Popover<C extends SurfaceContext>({
   const [saveFailed, setSaveFailed] = useState(false);
   // One line from the surface about the latest request (see SurfaceRequest.notice).
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
+  // What the surface says while it prepares the request (see Surface.onPreparing).
+  const [preparing, setPreparing] = useState<string | null>(null);
   const abortRef = useRef<(() => void) | null>(null);
   // Bumped on every start and on unmount: a request still being built when the popover has
   // moved on (closed, or asked again) must not be sent.
@@ -112,6 +114,9 @@ export function Popover<C extends SurfaceContext>({
     }
     let request;
     let notice: string | undefined;
+    const stopPreparing = surface.onPreparing?.((text) => {
+      if (token === startTokenRef.current) setPreparing(text);
+    });
     try {
       // The waiting state stays up while a surface prepares its request (the reader renders
       // pages); nothing has been sent yet.
@@ -125,6 +130,9 @@ export function Popover<C extends SurfaceContext>({
     } catch {
       if (token === startTokenRef.current) fail(t('errorPrepareRequest'));
       return;
+    } finally {
+      stopPreparing?.();
+      if (token === startTokenRef.current) setPreparing(null);
     }
     if (token !== startTokenRef.current) return;
     setRequestNotice(notice ?? null);
@@ -493,12 +501,15 @@ export function Popover<C extends SurfaceContext>({
               <div
                 class="st-pending"
                 role="status"
-                aria-label={searching ? t('popoverSearching') : t('popoverWaiting')}
+                aria-label={searching ? t('popoverSearching') : (preparing ?? t('popoverWaiting'))}
               >
                 <span class="st-dot" />
                 <span class="st-dot" />
                 <span class="st-dot" />
                 {searching && <span class="st-searching">{t('popoverSearching')}</span>}
+                {!searching && status === 'waiting' && preparing && (
+                  <span class="st-searching st-preparing">{preparing}</span>
+                )}
               </div>
             )}
 

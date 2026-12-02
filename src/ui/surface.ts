@@ -68,6 +68,13 @@ export interface Surface<C extends SurfaceContext = ExtractedContext> {
    * an unsubscribe function. Absent on a page where the toolbar may stay (claude.ai).
    */
   onViewChange?(listener: () => void): () => void;
+  /**
+   * Subscribe to what the surface has to say while it prepares a request (`buildRequest` is
+   * still pending): one line the popover shows next to its waiting dots, or null for nothing.
+   * The reader uses it while a large document is still being read. Returns an unsubscribe
+   * function. Absent on a surface that builds its requests at once (claude.ai).
+   */
+  onPreparing?(listener: (text: string | null) => void): () => void;
   /** Called once per finished answer with the API's token counters, when the surface wants them. */
   onAnswer?(ctx: C, usage: Usage | undefined): void;
   /**

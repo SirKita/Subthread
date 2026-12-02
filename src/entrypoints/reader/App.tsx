@@ -34,6 +34,7 @@ import {
   unsearchablePages,
   type FindStatus,
 } from '../../lib/reader/find-state';
+import { createFullText, type FullText } from '../../lib/reader/full-text';
 import { MarksLayer } from '../../lib/reader/marks-layer';
 import {
   currentOutlineId,
@@ -58,7 +59,7 @@ import { createDocumentSurface } from '../../lib/reader/document-surface';
 import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
 import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
 import { DEFAULT_ZOOM, wheelZoomFactor } from '../../lib/reader/zoom';
-import type { ReaderTheme } from '../../lib/storage/settings';
+import { readerContextStop, type ReaderTheme } from '../../lib/storage/settings';
 import { isOwnUiEvent } from '../../ui/dom';
 import { mountUi, type MountedUi } from '../../ui/mount';
 import { snapshotRect } from '../../ui/types';
@@ -189,6 +190,10 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
    * document is on screen (for example for a second reader tab that reopens the same file).
    */
   const handleRef = useRef<FileSystemFileHandle | null>(null);
+  /** The text of every page of the open document, read in the background (full-text.ts). */
+  const fullTextRef = useRef<FullText | null>(null);
+  /** "PDF context" is set to the whole document. */
+  const topStopRef = useRef(false);
   /** Counts open attempts so a slow one cannot replace a newer one. */
   const attemptRef = useRef(0);
 
@@ -215,6 +220,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
           if (!config) return;
           setHasApiKey(config.hasApiKey);
           setTheme(config.readerTheme);
+          topStopRef.current = readerContextStop(config.readerContext) === 'all';
+          readAhead();
         })
         .catch(() => {});
     };
@@ -289,6 +296,10 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       },
     };
 
+    // The whole text of the open document, for "Whole document" questions (related pages).
+    const fullText = createFullText();
+    fullTextRef.current = fullText;
+
     // Side questions: a text selection on a page gets the shared toolbar and popover.
     const ui = mountUi(
       createDocumentSurface(
@@ -307,7 +318,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
             redraw();
           },
         },
-        { history },
+        { history, fullText },
       ),
       { theme: resolveTheme(theme, systemDark) },
     );
@@ -346,11 +357,22 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       region.destroy();
       ui.unmount();
       marks.destroy();
+      fullText.close();
       viewer.destroy();
       void loadedRef.current?.destroy();
     };
     // eslint note: runs once; start() reads only refs and the URL.
   }, []);
+
+  /**
+   * With "Whole document" selected, read the text of the open document in the background, so a
+   * question about a document too large to send whole finds its related pages without a wait.
+   */
+  function readAhead(): void {
+    const doc = loadedRef.current?.doc;
+    const docId = docIdRef.current;
+    if (topStopRef.current && doc && docId) fullTextRef.current?.start({ docId, doc });
+  }
 
   /** After a load or reload: reopen this tab's document if access is still granted. */
   async function start(): Promise<void> {
@@ -417,6 +439,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       scannedSaidRef.current = false;
       setScannedNote(null);
       viewer.close();
+      fullTextRef.current?.close();
       void loadedRef.current?.destroy();
       loadedRef.current = loaded;
       docIdRef.current = docId;
@@ -446,6 +469,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         await deleteDocument(options.fromRecent).catch(() => {});
       }
 
+      // After the record is stored: the text that is read goes to that document's cache.
+      readAhead();
       setDoc({ docId, name: record.name });
       setStatus(viewer.status());
       setPinnedId(null);

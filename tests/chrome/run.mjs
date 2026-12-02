@@ -11,9 +11,10 @@ import { run as ask } from './ask.mjs';
 import { run as claude } from './claude.mjs';
 import { run as find } from './find.mjs';
 import { run as reader } from './reader.mjs';
+import { run as related } from './related.mjs';
 import { run as threads } from './threads.mjs';
 
-const SUITES = { reader, claude, ask, threads, find };
+const SUITES = { reader, claude, ask, threads, find, related };
 
 const flags = process.argv.slice(2).filter((arg) => arg.startsWith('--'));
 const wanted = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));

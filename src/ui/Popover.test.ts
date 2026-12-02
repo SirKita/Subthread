@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { h } from 'preact';
+import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CONFIG,
@@ -15,6 +16,7 @@ import {
 import { limitStorage } from '../../tests/quota';
 import { listThreads } from '../lib/history/store';
 import { Popover } from './Popover';
+import type { Surface } from './surface';
 
 describe('Popover', () => {
   let stream: ReturnType<typeof installFakeStream>;
@@ -245,5 +247,90 @@ describe('Popover', () => {
     await ui.unmount();
     expect(port.aborted()).toBe(true);
     expect(port.disconnected).toBe(true);
+  });
+});
+
+describe('Popover: a surface that needs time to prepare a request', () => {
+  let stream: ReturnType<typeof installFakeStream>;
+
+  beforeEach(() => {
+    stream = installFakeStream();
+  });
+
+  afterEach(async () => {
+    await unmountAll();
+    stream.restore();
+    vi.restoreAllMocks();
+  });
+
+  /** A surface whose request is ready only when `finish` is called, and that can speak meanwhile. */
+  function slowSurface() {
+    let say: (text: string | null) => void = () => {};
+    let finish!: () => void;
+    const unsubscribe = vi.fn();
+    const surface = fakeSurface({
+      history: undefined,
+      buildRequest: vi.fn<Surface['buildRequest']>(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({ system: 's', messages: [{ role: 'user', content: 'q' }], maxTokens: 256 });
+          }),
+      ),
+      onPreparing: vi.fn((listener: (text: string | null) => void) => {
+        say = listener;
+        return unsubscribe;
+      }),
+    });
+    return {
+      surface,
+      say: (text: string | null) => say(text),
+      finish: () => finish(),
+      unsubscribe,
+    };
+  }
+  const settled = async (): Promise<void> => {
+    for (let i = 0; i < 5; i++) await act(async () => {});
+  };
+
+  it('shows what the surface says next to the waiting dots, until the request is ready', async () => {
+    const { surface, say, finish, unsubscribe } = slowSurface();
+    const ui = await mountLight(
+      h(Popover, { surface, mode: 'explain', ctx: CTX, rect: RECT, onClose: () => {} }),
+    );
+    await settled();
+    expect(ui.query('.st-pending')).not.toBeNull();
+    expect(ui.query('.st-preparing')).toBeNull();
+    const waiting = ui.query('.st-pending')?.getAttribute('aria-label');
+
+    await act(() => say('Reading the document… 312 of 756'));
+    expect(ui.query('.st-preparing')?.textContent).toBe('Reading the document… 312 of 756');
+    expect(ui.query('.st-pending')?.getAttribute('aria-label')).toBe(
+      'Reading the document… 312 of 756',
+    );
+    await act(() => say('Reading the document… 600 of 756'));
+    expect(ui.query('.st-preparing')?.textContent).toBe('Reading the document… 600 of 756');
+    await act(() => say(null));
+    expect(ui.query('.st-preparing')).toBeNull();
+    expect(ui.query('.st-pending')?.getAttribute('aria-label')).toBe(waiting);
+
+    await act(() => say('Reading the document… 755 of 756'));
+    await act(async () => finish());
+    await settled();
+    // The request went out: nothing of the preparation is left, and the surface is let go.
+    expect(ui.query('.st-preparing')).toBeNull();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    const port = await stream.port();
+    await port.emit({ type: 'delta', text: 'Answer.' });
+    expect(ui.query('.st-answer')?.textContent).toBe('Answer.');
+  });
+
+  it('a surface that says nothing shows only the dots, as on claude.ai', async () => {
+    const surface = fakeSurface();
+    const ui = await mountLight(
+      h(Popover, { surface, mode: 'explain', ctx: CTX, rect: RECT, onClose: () => {} }),
+    );
+    expect('onPreparing' in surface).toBe(false);
+    expect(ui.query('.st-preparing')).toBeNull();
   });
 });

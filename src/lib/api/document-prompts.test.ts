@@ -7,8 +7,10 @@ import {
   buildDocumentMessage,
   buildDocumentRequest,
   buildDocumentSystemPrompt,
+  buildRelatedBlocks,
   DOCUMENT_EXPLAIN_INSTRUCTION,
   REGION_EXPLAIN_INSTRUCTION,
+  RELATED_PAGES_INTRO,
   type DocumentSelection,
 } from './document-prompts';
 import { buildSystemPrompt, GROUNDING_SEARCH, MAX_ANSWER_TOKENS } from './prompts';
@@ -380,5 +382,123 @@ describe('buildDocumentRequest', () => {
     const off = buildDocumentRequest(PARTS, TEXT, 'explain', undefined, false);
     expect(on.messages).toEqual(off.messages);
     expect(on.system).not.toBe(off.system);
+  });
+});
+
+describe('related pages from elsewhere in the document', () => {
+  /** Pages 320 to 322 of 450 around page 321, with pages 1, 12 and 400 from elsewhere. */
+  const RELATED: DocumentContextParts = {
+    name: 'book.pdf',
+    pageCount: 450,
+    currentPage: 321,
+    pages: [textPage(320), { ...textPage(321), image: image(321) }, textPage(322)],
+    first: 320,
+    last: 322,
+    partial: true,
+    imageCount: 1,
+    estimatedTokens: 9000,
+    related: [
+      { page: 1, text: 'Title page.' },
+      { page: 12, text: 'Attention is first\nmentioned here.' },
+      { page: 400, text: 'Attention again.' },
+    ],
+  };
+  const texts = (blocks: Block[]): string[] =>
+    blocks.map((block) => (block.type === 'text' ? block.text : `<${block.type}>`));
+
+  it('go in the final part, before the selection: an intro line and one tag per page', () => {
+    expect(buildRelatedBlocks(RELATED)).toEqual([
+      {
+        type: 'text',
+        text:
+          '[Pages from elsewhere in the document that mention the selection.]\n' +
+          '<related_pages>\n' +
+          '<page number="1">Title page.</page>\n' +
+          '<page number="12">Attention is first\nmentioned here.</page>\n' +
+          '<page number="400">Attention again.</page>\n' +
+          '</related_pages>',
+      },
+    ]);
+    expect(RELATED_PAGES_INTRO).toBe(
+      '[Pages from elsewhere in the document that mention the selection.]',
+    );
+  });
+
+  it('the message is: page image, the document block, the related pages, then the highlight', () => {
+    const content = buildDocumentMessage(RELATED, { ...TEXT, page: 321 }).content as Block[];
+    expect(content.map((block) => block.type)).toEqual(['text', 'image', 'text', 'text', 'text']);
+    expect(texts(content)[0]).toBe('Page 321 (the page the user is reading):');
+    expect(texts(content)[2]!.startsWith('<document name="book.pdf" pages="450">')).toBe(true);
+    expect(texts(content)[3]!.startsWith(RELATED_PAGES_INTRO + '\n<related_pages>\n')).toBe(true);
+    expect(texts(content)[4]).toBe(
+      `<highlight page="321">scaled dot-product attention</highlight>\n\n${DOCUMENT_EXPLAIN_INSTRUCTION}`,
+    );
+  });
+
+  it('keeps the two cache breakpoints where they were: the document block and the last block', () => {
+    const content = buildDocumentMessage(RELATED, { ...TEXT, page: 321 }).content as Block[];
+    expect(content.flatMap((block, index) => (block.cache_control ? [index] : []))).toEqual([2, 4]);
+    // The related pages change with the selection: they carry no breakpoint of their own.
+    expect(buildRelatedBlocks(RELATED)[0]!.cache_control).toBeUndefined();
+  });
+
+  it('for a region they stand before the label, the crop and the selection tag', () => {
+    const content = buildDocumentMessage(RELATED, { ...REGION, page: 321 }).content as Block[];
+    expect(content.map((block) => block.type)).toEqual([
+      'text',
+      'image',
+      'text',
+      'text',
+      'text',
+      'image',
+      'text',
+    ]);
+    expect(texts(content)[3]!.startsWith(RELATED_PAGES_INTRO)).toBe(true);
+    expect(texts(content)[4]).toBe('Selected region (from page 321):');
+    expect(content.flatMap((block, index) => (block.cache_control ? [index] : []))).toEqual([2, 6]);
+  });
+
+  it('the document block opens with a line that says related pages follow', () => {
+    const lines = (buildDocumentBlocks(RELATED).at(-1) as { text: string }).text.split('\n');
+    expect(lines.slice(0, 3)).toEqual([
+      '<document name="book.pdf" pages="450">',
+      '[Pages 320–322 of 450 are included in full. Related pages from elsewhere follow the document.]',
+      '<page number="320">Text of page 320.</page>',
+    ]);
+    const single = { ...RELATED, pages: [RELATED.pages[1]!], first: 321, last: 321 };
+    expect((buildDocumentBlocks(single).at(-1) as { text: string }).text.split('\n')[1]).toBe(
+      '[Page 321 of 450 is included in full. Related pages from elsewhere follow the document.]',
+    );
+  });
+
+  it('the document block is the same bytes whichever related pages follow', () => {
+    const other = { ...RELATED, related: [{ page: 77, text: 'Something else.' }] };
+    expect(buildDocumentBlocks(other)).toEqual(buildDocumentBlocks(RELATED));
+  });
+
+  it('without related pages nothing is added and the opening line is the earlier one', () => {
+    for (const none of [
+      { ...RELATED, related: [] },
+      { ...RELATED, related: undefined },
+    ]) {
+      expect(buildRelatedBlocks(none)).toEqual([]);
+      const content = buildDocumentMessage(none, { ...TEXT, page: 321 }).content as Block[];
+      expect(content.map((block) => block.type)).toEqual(['text', 'image', 'text', 'text']);
+      expect(texts(content)[2]!.split('\n')[1]).toBe('[Only pages 320–322 of 450 are included.]');
+    }
+  });
+
+  it('a follow-up resends the first message with its related pages unchanged', () => {
+    const first = buildDocumentRequest(RELATED, { ...TEXT, page: 321 }, 'explain', undefined, true);
+    const followUp = buildDocumentRequest(
+      RELATED,
+      { ...TEXT, page: 321 },
+      'explain',
+      'And then?',
+      true,
+      [{ answer: 'An answer.' }],
+    );
+    expect(followUp.messages[0]).toEqual(first.messages[0]);
+    expect(JSON.stringify(followUp).split('cache_control')).toHaveLength(3);
   });
 });

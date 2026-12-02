@@ -69,9 +69,22 @@ function pageEntry(page: ContextPage): string {
   return `<page number="${page.page}" scanned="true">${note}</page>`;
 }
 
+/** What announces the pages from elsewhere, verbatim from the Phase 9 brief. */
+export const RELATED_PAGES_INTRO =
+  '[Pages from elsewhere in the document that mention the selection.]';
+
 /** The line that says which part of the document follows; none when it is all of it. */
 function rangeLine(parts: DocumentContextParts): string | null {
   if (parts.first === 1 && parts.last === parts.pageCount) return null;
+  if (parts.related && parts.related.length > 0) {
+    // The window is not all the request carries: say so, in words that do not change with
+    // which pages follow (this line is inside the cached document block).
+    const range =
+      parts.first === parts.last
+        ? `Page ${parts.first} of ${parts.pageCount} is`
+        : `Pages ${parts.first}–${parts.last} of ${parts.pageCount} are`;
+    return `[${range} included in full. Related pages from elsewhere follow the document.]`;
+  }
   return parts.first === parts.last
     ? `[Only page ${parts.first} of ${parts.pageCount} is included.]`
     : `[Only pages ${parts.first}–${parts.last} of ${parts.pageCount} are included.]`;
@@ -116,6 +129,22 @@ export function buildDocumentBlocks(parts: DocumentContextParts): Block[] {
 }
 
 /**
+ * The pages from elsewhere in the document that mention the selection, as one text block that
+ * opens the final part of the message; nothing when there are none. They depend on what was
+ * selected and asked, so they come after cache breakpoint 1, never inside the document block.
+ */
+export function buildRelatedBlocks(parts: DocumentContextParts): Block[] {
+  if (!parts.related || parts.related.length === 0) return [];
+  const text = [
+    RELATED_PAGES_INTRO,
+    '<related_pages>',
+    ...parts.related.map(({ page, text: body }) => `<page number="${page}">${body}</page>`),
+    '</related_pages>',
+  ].join('\n');
+  return [{ type: 'text', text }];
+}
+
+/**
  * The blocks of the selection and what is asked about it. Cache breakpoint 2 sits on the last
  * one: it ends the first message, which every follow-up in the popover resends unchanged.
  */
@@ -145,7 +174,10 @@ export function explainInstruction(selection: DocumentSelection): string {
   return selection.kind === 'region' ? REGION_EXPLAIN_INSTRUCTION : DOCUMENT_EXPLAIN_INSTRUCTION;
 }
 
-/** The first user message: the document, then the selection and the instruction. */
+/**
+ * The first user message: the document, then the final part with any related pages, the
+ * selection and the instruction.
+ */
 export function buildDocumentMessage(
   parts: DocumentContextParts,
   selection: DocumentSelection,
@@ -153,7 +185,11 @@ export function buildDocumentMessage(
 ): ChatMessage {
   return {
     role: 'user',
-    content: [...buildDocumentBlocks(parts), ...buildSelectionBlocks(selection, instruction)],
+    content: [
+      ...buildDocumentBlocks(parts),
+      ...buildRelatedBlocks(parts),
+      ...buildSelectionBlocks(selection, instruction),
+    ],
   };
 }
 

@@ -4,10 +4,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { CONFIG } from '../../../tests/ui-harness';
 import type { Block } from '../api/claude-client';
 import { GROUNDING_SEARCH } from '../api/prompts';
-import type { assembleContext, ContextInput, DocumentContextParts } from './document-context';
+import type {
+  assembleContext,
+  assembleRelatedContext,
+  ContextInput,
+  DocumentContextParts,
+} from './document-context';
 import type { DocumentHistory } from './document-history';
+import type { FullText } from './full-text';
 import type { PageImage } from './page-image';
-import { createDocumentSurface, type DocumentSurfaceHost } from './document-surface';
+import type { PageText } from './page-text';
+import { createDocumentSurface, partialNotice, type DocumentSurfaceHost } from './document-surface';
 import type { DocumentContext } from './selection';
 
 const DOC_ID = 'a'.repeat(64);
@@ -335,5 +342,233 @@ describe('createDocumentSurface', () => {
     } as unknown as Selection;
     expect(setup().surface.adapter.extract(selection)).toBeNull();
     expect(setup({ docId: null }).surface.adapter.extract(selection)).toBeNull();
+  });
+});
+
+/** The input the surface hands to assembling for a selection on page 14 of the fake document. */
+const ctxInput = (): ContextInput => ({
+  name: 'paper.pdf',
+  pageCount: 68,
+  currentPage: 14,
+  stop: 'all',
+});
+
+describe('createDocumentSurface: whole document with the full text', () => {
+  const TOP = { ...CONFIG, readerContext: 5 };
+  const TEXTS: PageText[] = [
+    { text: 'Title page.', hasText: true },
+    { text: 'Contents.', hasText: true },
+  ];
+
+  /** What assembling with related pages would return: page 14 and `related` pages after it. */
+  const relatedParts = (input: ContextInput, related: number[]): DocumentContextParts => ({
+    ...partsOf(input, true),
+    first: 10,
+    last: 20,
+    related: related.map((page) => ({ page, text: `Text of page ${page}.` })),
+  });
+
+  function setupWhole(related: number[] = [1, 2, 40]) {
+    const base = setup();
+    let gate: Promise<void> | null = null;
+    const fullText = {
+      start: vi.fn(),
+      all: vi.fn<FullText['all']>(async (_source, onProgress) => {
+        onProgress?.(312, 756);
+        // Held back when a test wants to look at the waiting state.
+        if (gate) await gate;
+        return TEXTS;
+      }),
+      progress: () => null,
+      close: vi.fn(),
+    } satisfies FullText;
+    const assembleRelated = vi.fn<typeof assembleRelatedContext>(async (input) =>
+      relatedParts(input, related),
+    );
+    const surface = createDocumentSurface(base.host, {
+      assemble: base.assemble,
+      debug: base.debug,
+      renderRegion: base.renderRegion,
+      fullText,
+      assembleRelated,
+    });
+    return {
+      ...base,
+      surface,
+      fullText,
+      assembleRelated,
+      /** Make the next `all` wait until the returned function is called. */
+      hold: () => {
+        let open!: () => void;
+        gate = new Promise<void>((resolve) => (open = resolve));
+        return () => {
+          gate = null;
+          open();
+        };
+      },
+    };
+  }
+
+  it('waits for the text of the whole document, then assembles with related pages', async () => {
+    const { surface, fullText, assembleRelated, assemble } = setupWhole();
+    await surface.buildRequest(
+      ctxOf('scaled dot-product attention'),
+      'explain',
+      undefined,
+      TOP,
+      [],
+    );
+    expect(fullText.all).toHaveBeenCalledTimes(1);
+    expect(fullText.all.mock.calls[0]![0]).toMatchObject({ docId: DOC_ID, name: 'paper.pdf' });
+    expect(assembleRelated).toHaveBeenCalledTimes(1);
+    const [input, , texts, query] = assembleRelated.mock.calls[0]!;
+    expect(input).toEqual({
+      name: 'paper.pdf',
+      pageCount: 68,
+      currentPage: 14,
+      stop: 'all',
+      selectionImages: 0,
+    });
+    expect(texts).toBe(TEXTS);
+    expect(query).toEqual({
+      terms: ['scaled', 'dot', 'product', 'attention'],
+      phrase: 'scaled dot product attention',
+    });
+    // The path without the full text is not taken.
+    expect(assemble).not.toHaveBeenCalled();
+  });
+
+  it('a smaller stop does not touch the full text', async () => {
+    const { surface, fullText, assembleRelated, assemble } = setupWhole();
+    await surface.buildRequest(ctxOf(), 'explain', undefined, CONFIG, []);
+    expect(fullText.all).not.toHaveBeenCalled();
+    expect(assembleRelated).not.toHaveBeenCalled();
+    expect(assemble).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks for the highlight and the question; for a region, for the question only', async () => {
+    const { surface, assembleRelated } = setupWhole();
+    await surface.buildRequest(ctxOf('attention'), 'ask', 'How many heads are there?', TOP, []);
+    expect(assembleRelated.mock.calls[0]![3]).toEqual({
+      terms: ['attention', 'many', 'heads'],
+      phrase: null,
+    });
+    const region: DocumentContext = {
+      kind: 'region',
+      highlight: 'Region, page 14',
+      page: 14,
+      rects: [[72, 500, 300, 700]],
+      docId: DOC_ID,
+    };
+    await surface.buildRequest(region, 'ask', 'What does the dashed line show?', TOP, []);
+    expect(assembleRelated.mock.calls[1]![3]).toEqual({
+      terms: ['dashed', 'line', 'show'],
+      phrase: null,
+    });
+    await surface.buildRequest({ ...region }, 'explain', undefined, TOP, []);
+    // A region that is only explained has nothing to look for: its label is not a query.
+    expect(assembleRelated.mock.calls[2]![3]).toEqual({ terms: [], phrase: null });
+  });
+
+  it('the request carries the related pages after the document block, and says so', async () => {
+    const { surface } = setupWhole();
+    const request = await surface.buildRequest(ctxOf('attention'), 'explain', undefined, TOP, []);
+    const content = request.messages[0]!.content as Block[];
+    const texts = content.map((block) => (block.type === 'text' ? block.text : '<image>'));
+    expect(texts[2]!.split('\n')[1]).toBe(
+      '[Pages 10–20 of 68 are included in full. Related pages from elsewhere follow the document.]',
+    );
+    expect(texts[3]).toBe(
+      '[Pages from elsewhere in the document that mention the selection.]\n<related_pages>\n' +
+        '<page number="1">Text of page 1.</page>\n<page number="2">Text of page 2.</page>\n' +
+        '<page number="40">Text of page 40.</page>\n</related_pages>',
+    );
+    expect(request.notice).toBe(
+      'Document too large to send whole. Used pages 10–20 and 3 related pages.',
+    );
+  });
+
+  it('the notice counts the related pages: none, one, several', async () => {
+    const notice = async (related: number[]) =>
+      (await setupWhole(related).surface.buildRequest(ctxOf(), 'explain', undefined, TOP, []))
+        .notice;
+    expect(await notice([])).toBe('Document too large to send whole. Used pages 10–20.');
+    expect(await notice([1])).toBe(
+      'Document too large to send whole. Used pages 10–20 and 1 related page.',
+    );
+    expect(await notice([1, 2])).toBe(
+      'Document too large to send whole. Used pages 10–20 and 2 related pages.',
+    );
+    expect(partialNotice({ ...partsOf(ctxInput(), true), related: undefined })).toBe(
+      'Document too large to send whole. Used pages 14–14.',
+    );
+  });
+
+  it('follow-ups keep the related pages of the first request; nothing is looked up again', async () => {
+    const { surface, fullText, assembleRelated } = setupWhole();
+    const ctx = ctxOf('attention');
+    const first = await surface.buildRequest(ctx, 'explain', undefined, TOP, []);
+    const followUp = await surface.buildRequest(ctx, 'explain', 'And the decoder?', TOP, [
+      { answer: 'An answer.' },
+    ]);
+    expect(assembleRelated).toHaveBeenCalledTimes(1);
+    expect(fullText.all).toHaveBeenCalledTimes(1);
+    expect(followUp.messages[0]).toEqual(first.messages[0]);
+  });
+
+  it('a reopened thread looks again, for its stored quote and the new question', async () => {
+    const { surface, assembleRelated } = setupWhole();
+    // What the history hands back: a new context object with the stored quote.
+    const reopened = ctxOf('scaled attention');
+    await surface.buildRequest(reopened, 'explain', 'Which layer normalises it?', TOP, [
+      { answer: 'The stored answer.' },
+    ]);
+    expect(assembleRelated.mock.calls[0]![3]).toEqual({
+      terms: ['scaled', 'attention', 'layer', 'normalises'],
+      phrase: 'scaled attention',
+    });
+  });
+
+  it('while the document is still being read, the popover is told how far it is', async () => {
+    const { surface, hold } = setupWhole();
+    const said: Array<string | null> = [];
+    const stop = surface.onPreparing!((text) => said.push(text));
+    const release = hold();
+    const pending = surface.buildRequest(ctxOf(), 'explain', undefined, TOP, []);
+    await Promise.resolve();
+    expect(said).toEqual(['Reading the document… 312 of 756']);
+    release();
+    await pending;
+    expect(said).toEqual(['Reading the document… 312 of 756', null]);
+    stop();
+    await surface.buildRequest(ctxOf(), 'explain', undefined, TOP, []);
+    expect(said).toHaveLength(2);
+  });
+
+  it('progress that reports the last page says nothing more', async () => {
+    const { surface, fullText } = setupWhole();
+    fullText.all.mockImplementationOnce(async (_source, onProgress) => {
+      onProgress?.(755, 756);
+      onProgress?.(756, 756);
+      return TEXTS;
+    });
+    const said: Array<string | null> = [];
+    surface.onPreparing!((text) => said.push(text));
+    await surface.buildRequest(ctxOf(), 'explain', undefined, TOP, []);
+    expect(said).toEqual(['Reading the document… 755 of 756', null, null]);
+  });
+
+  it('when the document closes while it is read, the request fails and can be asked again', async () => {
+    const { surface, fullText } = setupWhole();
+    fullText.all.mockRejectedValueOnce(new Error('reader: the document was closed'));
+    const said: Array<string | null> = [];
+    surface.onPreparing!((text) => said.push(text));
+    const ctx = ctxOf();
+    await expect(surface.buildRequest(ctx, 'explain', undefined, TOP, [])).rejects.toThrow(
+      /closed/,
+    );
+    expect(said).toEqual([null]);
+    await expect(surface.buildRequest(ctx, 'explain', undefined, TOP, [])).resolves.toBeTruthy();
+    expect(fullText.all).toHaveBeenCalledTimes(2);
   });
 });

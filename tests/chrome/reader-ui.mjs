@@ -48,6 +48,13 @@ export function firstMessage(body) {
     kinds: content.map((block) => block.type),
     /** The text of the document block. */
     text: content[documentAt].text,
+    /**
+     * The text of the block with pages from elsewhere in the document, which follows the
+     * document block when there are any; null otherwise.
+     */
+    related: content[documentAt + 1]?.text?.startsWith('[Pages from elsewhere')
+      ? content[documentAt + 1].text
+      : null,
     /** The text of the last block: the selection and what is asked. */
     selection: last.text,
     breakpoints: content.flatMap((block, index) => (block.cache_control ? [index] : [])),

@@ -664,5 +664,18 @@
   "readerKeyWheel": {
     "message": "scroll wheel",
     "description": "Stands where a key name would stand in the list of keyboard shortcuts: turning the mouse wheel (with Ctrl held)."
+  },
+
+  "readerContextPartialRelated": {
+    "message": "Document too large to send whole. Used pages $1–$2 and $3 related pages.",
+    "description": "One muted line under an answer in the PDF reader, shown when the PDF context setting is Whole document but the document is too large to send. $1 and $2 are the first and the last page number of the range around the reader's place that was sent; $3 is the number of further pages from elsewhere in the document that were sent because they mention the selection (2 or more)."
+  },
+  "readerContextPartialRelatedOne": {
+    "message": "Document too large to send whole. Used pages $1–$2 and 1 related page.",
+    "description": "The same line as readerContextPartialRelated when exactly one page from elsewhere was sent. $1 and $2 are the first and the last page number of the range."
+  },
+  "readerReadingDocument": {
+    "message": "Reading the document… $1 of $2",
+    "description": "Shown in the popover of the PDF reader, next to the waiting dots, while a question waits for the text of a large document to be read. $1 is the number of pages read so far, $2 the number of pages in the document."
   }
 }
