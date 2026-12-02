@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'preact/test-utils';
 import { afterEach, describe, expect, it } from 'vitest';
-import { fakeSurface } from '../../tests/ui-harness';
+import { CTX, fakeSurface, RECT } from '../../tests/ui-harness';
 import { HOST_TAG } from './dom';
 import { mountUi, type MountedUi } from './mount';
 
@@ -99,5 +99,26 @@ describe('mountUi (extension pages)', () => {
     });
     await act(() => ui!.unmount());
     expect(document.querySelector(HOST_TAG)).toBeNull();
+  });
+});
+
+describe('mountUi: isOpen', () => {
+  let ui: MountedUi<typeof CTX> | undefined;
+
+  afterEach(async () => {
+    await act(() => ui?.unmount());
+    ui = undefined;
+  });
+
+  it('says whether the toolbar or a popover is on screen', async () => {
+    await act(() => {
+      ui = mountUi(fakeSurface());
+    });
+    expect(ui!.isOpen()).toBe(false);
+    await act(() => ui!.select(CTX, RECT));
+    expect(ui!.host.shadowRoot!.querySelector('.st-toolbar')).not.toBeNull();
+    expect(ui!.isOpen()).toBe(true);
+    await act(() => ui!.reset());
+    expect(ui!.isOpen()).toBe(false);
   });
 });

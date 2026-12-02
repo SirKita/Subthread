@@ -218,3 +218,29 @@ describe('boxBetween and isRegion', () => {
     expect(isRegion({ left: 0, top: 0, right: 40, bottom: 11.9 })).toBe(false);
   });
 });
+
+describe('RegionSelect and the Escape order of the page', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('Escape leaves the mode on while the page says something else is to close first', () => {
+    const viewer = buildViewer([1]);
+    let popoverOpen = true;
+    const region = new RegionSelect(viewer.container, {
+      onPick: () => {},
+      mayCancel: () => !popoverOpen,
+    });
+    region.start();
+    const first = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    window.dispatchEvent(first);
+    expect(region.active).toBe(true);
+    // Not claimed either: the press belongs to whatever closes first.
+    expect(first.defaultPrevented).toBe(false);
+
+    popoverOpen = false;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(region.active).toBe(false);
+    region.destroy();
+  });
+});

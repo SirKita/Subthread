@@ -28,23 +28,31 @@ import {
   supportsFilePicker,
   type PickedFile,
 } from '../../lib/reader/files';
+import {
+  IDLE_FIND,
+  initialFindQuery,
+  unsearchablePages,
+  type FindStatus,
+} from '../../lib/reader/find-state';
 import { MarksLayer } from '../../lib/reader/marks-layer';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
 import { regionContext } from '../../lib/reader/region';
 import { RegionSelect } from '../../lib/reader/region-select';
 import type { DocumentContext } from '../../lib/reader/selection';
+import { escapeTarget, readerKey, type EscapeState } from '../../lib/reader/shortcuts';
 import { marksOf, readShowMarks, writeShowMarks } from '../../lib/reader/thread-marks';
 import { nextTheme, resolveTheme } from '../../lib/reader/theme';
 import { createDocumentHistory, type DocumentThread } from '../../lib/reader/document-history';
 import { createDocumentSurface } from '../../lib/reader/document-surface';
 import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
 import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
-import { DEFAULT_ZOOM, shortcutFor, wheelZoomFactor } from '../../lib/reader/zoom';
+import { DEFAULT_ZOOM, wheelZoomFactor } from '../../lib/reader/zoom';
 import type { ReaderTheme } from '../../lib/storage/settings';
 import { isOwnUiEvent } from '../../ui/dom';
 import { mountUi, type MountedUi } from '../../ui/mount';
 import { snapshotRect } from '../../ui/types';
 import { EmptyState } from './EmptyState';
+import { FindBar } from './FindBar';
 import { Close } from './icons';
 import { applyTheme, systemDarkQuery } from './theme-dom';
 import { Toolbar } from './Toolbar';
@@ -82,6 +90,25 @@ function rememberInHash(docId: string | null): void {
   history.replaceState(null, '', docId ? HASH_PREFIX + docId : location.pathname);
 }
 
+/** The find bar as the page keeps it. */
+interface FindBarState {
+  open: boolean;
+  query: string;
+  matchCase: boolean;
+  /** Bumped each time the bar is asked for, so its input takes the focus again. */
+  focusToken: number;
+}
+
+/** Focus is in a text field of the reader's own chrome other than the find bar's. */
+function inOtherField(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLElement &&
+    active.matches('input, textarea') &&
+    active.closest('.rd-find') === null
+  );
+}
+
 export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   const [doc, setDoc] = useState<OpenDocument | null>(null);
   const [status, setStatus] = useState<ViewerStatus | null>(null);
@@ -98,6 +125,18 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   const [dragging, setDragging] = useState(false);
   /** The crosshair mode of "Select region" is on. */
   const [regionMode, setRegionMode] = useState(false);
+  const [find, setFind] = useState<FindBarState>({
+    open: false,
+    query: '',
+    matchCase: false,
+    focusToken: 0,
+  });
+  /** The same, for the handlers that are registered once. */
+  const findRef = useRef(find);
+  const [findStatus, setFindStatus] = useState<FindStatus>(IDLE_FIND);
+  /** "N scanned pages can't be searched", said once per document. */
+  const [scannedNote, setScannedNote] = useState<number | null>(null);
+  const scannedSaidRef = useRef(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -169,6 +208,16 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     });
     viewerRef.current = viewer;
 
+    viewer.onFind((status) => {
+      setFindStatus(status);
+      // Known once the first search has read every page; said once, while the bar is open.
+      const unsearchable = unsearchablePages(status);
+      if (unsearchable !== null && !scannedSaidRef.current && findRef.current.open) {
+        scannedSaidRef.current = true;
+        setScannedNote(unsearchable);
+      }
+    });
+
     // Saved side questions of the open document. Opening one from the list scrolls to it.
     const history = createDocumentHistory({
       reveal: (thread) => {
@@ -236,6 +285,8 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     // "Select region": a rectangle dragged on a page gets the same toolbar a text selection gets.
     const region = new RegionSelect(containerRef.current!, {
       onModeChange: setRegionMode,
+      // Escape closes the innermost thing first: a popover goes before the crosshair mode.
+      mayCancel: () => escapeTarget(escapeState()) === 'region',
       onPick: ({ page, box }) => {
         const docId = docIdRef.current;
         const [rect] = viewer.toPdfRects(page, [box]);
@@ -330,6 +381,10 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       saverRef.current?.flush();
       regionRef.current?.cancel();
       uiRef.current?.reset();
+      // A search belongs to the document it ran in.
+      updateFind({ ...findRef.current, open: false, query: '' });
+      scannedSaidRef.current = false;
+      setScannedNote(null);
       viewer.close();
       void loadedRef.current?.destroy();
       loadedRef.current = loaded;
@@ -434,19 +489,101 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     await refreshRecents();
   }
 
+  // ---- find ----
+
+  function updateFind(next: FindBarState): void {
+    findRef.current = next;
+    setFind(next);
+  }
+
+  /**
+   * Ctrl/Cmd+F or the toolbar button. A short selection becomes the query; otherwise the bar
+   * comes back with what was searched for last.
+   */
+  function openFind(): void {
+    const viewer = viewerRef.current;
+    if (!viewer?.hasDocument) return;
+    const current = findRef.current;
+    const selected = initialFindQuery(window.getSelection()?.toString() ?? '');
+    const query = selected ?? current.query;
+    updateFind({ ...current, open: true, query, focusToken: current.focusToken + 1 });
+    // A bar that was already open and gets no new query keeps its search as it is.
+    if (query !== '' && (selected !== null || !current.open)) {
+      viewer.find(query, { matchCase: current.matchCase });
+    }
+  }
+
+  /** Close the bar and clear the highlights. What was typed is kept for the next time. */
+  function closeFind(): void {
+    const current = findRef.current;
+    if (!current.open) return;
+    updateFind({ ...current, open: false });
+    setScannedNote(null);
+    viewerRef.current?.closeFind();
+    viewerRef.current?.focus();
+  }
+
+  function typeFind(query: string): void {
+    const current = findRef.current;
+    updateFind({ ...current, query });
+    viewerRef.current?.find(query, { matchCase: current.matchCase, typing: true });
+  }
+
+  /** Enter, F3 or the arrows of the bar. From a closed bar, F3 first brings the bar back. */
+  function stepFind(previous: boolean): void {
+    if (!findRef.current.open) openFind();
+    else viewerRef.current?.findAgain(previous);
+  }
+
+  function toggleMatchCase(): void {
+    const current = findRef.current;
+    const next = { ...current, matchCase: !current.matchCase };
+    updateFind(next);
+    if (next.query !== '') viewerRef.current?.find(next.query, { matchCase: next.matchCase });
+  }
+
+  /** What is open that Escape could close, innermost first (see escapeTarget). */
+  function escapeState(): EscapeState {
+    return {
+      help: false,
+      menu: document.querySelector('.rd-menu-list') !== null,
+      field: inOtherField(),
+      popover: uiRef.current?.isOpen() ?? false,
+      region: regionRef.current?.active ?? false,
+      find: findRef.current.open,
+    };
+  }
+
   // ---- keyboard, wheel, pinch, drop: page-wide ----
   useEffect(() => {
+    // Escape closes one thing per press. The menus, the popover and the crosshair mode hear
+    // the key themselves; this handler runs before them (window, capture) and only acts when
+    // none of them is what the press is for.
+    const onEscape = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return;
+      if (escapeTarget(escapeState()) === 'find') {
+        event.preventDefault();
+        closeFind();
+      }
+    };
     const onKeyDown = (event: KeyboardEvent): void => {
-      const shortcut = shortcutFor(event);
-      if (!shortcut) return;
+      const key = readerKey(event);
+      if (!key) return;
+      const viewer = viewerRef.current;
+      const finding = key === 'find' || key === 'find-next' || key === 'find-previous';
+      // Without a document there is nothing of ours to search: the browser keeps its keys.
+      if (finding && !viewer?.hasDocument) return;
       // Claimed in every state, so Ctrl with + and - never zoom the browser on this page.
       event.preventDefault();
       // While the popover has the keyboard the reader does nothing with it.
       if (isOwnUiEvent(event)) return;
-      const viewer = viewerRef.current;
-      if (shortcut === 'open') void chooseFile();
-      else if (shortcut === 'zoom-in') viewer?.zoomStep(1);
-      else if (shortcut === 'zoom-out') viewer?.zoomStep(-1);
+      if (key === 'find') openFind();
+      else if (finding) stepFind(key === 'find-previous');
+      // Nor while the find bar has it, except for the find keys themselves.
+      else if ((event.target as Element | null)?.closest?.('.rd-find')) return;
+      else if (key === 'open') void chooseFile();
+      else if (key === 'zoom-in') viewer?.zoomStep(1);
+      else if (key === 'zoom-out') viewer?.zoomStep(-1);
       else viewer?.setZoom(DEFAULT_ZOOM);
     };
     const onWheel = (event: WheelEvent): void => {
@@ -483,6 +620,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
       });
     };
 
+    window.addEventListener('keydown', onEscape, true);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('dragenter', onDragEnter);
@@ -490,6 +628,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     window.addEventListener('dragleave', onDragLeave);
     window.addEventListener('drop', onDrop);
     return () => {
+      window.removeEventListener('keydown', onEscape, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('dragenter', onDragEnter);
@@ -546,6 +685,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         onRegion={toggleRegionMode}
         showMarks={showMarks}
         onShowMarks={toggleMarks}
+        find={{ on: find.open, onToggle: () => (findRef.current.open ? closeFind() : openFind()) }}
         onOpen={() => void chooseFile()}
         onSettings={sendOpenOptions}
         onDone={() => viewerRef.current?.focus()}
@@ -556,6 +696,20 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         <div class="rd-viewer" ref={containerRef} tabIndex={0}>
           <div class="pdfViewer" />
         </div>
+
+        {find.open && doc && (
+          <FindBar
+            query={find.query}
+            matchCase={find.matchCase}
+            status={findStatus}
+            scannedNote={scannedNote}
+            focusToken={find.focusToken}
+            onQuery={typeFind}
+            onStep={stepFind}
+            onMatchCase={toggleMatchCase}
+            onClose={closeFind}
+          />
+        )}
 
         {showEmpty && (
           <EmptyState

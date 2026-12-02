@@ -4,12 +4,22 @@
 import { AnnotationEditorType, AnnotationMode, type PDFDocumentProxy } from 'pdfjs-dist';
 import {
   EventBus,
+  FindState,
   LinkTarget,
+  PDFFindController,
   PDFLinkService,
   PDFViewer,
   SpreadMode,
 } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import {
+  FIND_DEBOUNCE_MS,
+  IDLE_FIND,
+  matchPosition,
+  type FindOutcome,
+  type FindStatus,
+} from './find-state';
 import { rectToBox, type PageGeometry } from './marks';
+import { MIN_TEXT_LAYER_CHARS } from './page-text';
 import { PDF_IMAGE_RESOURCES } from './pdf';
 import type { PdfRect } from './selection';
 import {
@@ -79,6 +89,45 @@ interface PageViewLike {
   };
 }
 
+/** The find bar lies over the top of the pages: a match is shown below this many pixels. */
+const FIND_CLEAR_TOP_PX = 72;
+const FIND_CLEAR_BOTTOM_PX = 32;
+/** How often the find bar hears about pages being read, at most. */
+const FIND_REPORT_MS = 60;
+
+/**
+ * pdf.js's find controller with two hooks, both on methods it documents: `match` runs once per
+ * page and search, so it tells us which pages have been read and what they hold, and
+ * `scrollMatchIntoView` hands the current match to the reader instead of always jumping to it.
+ */
+class Finder extends PDFFindController {
+  onPageSearched: ((pageIndex: number, content: string) => void) | null = null;
+  onShowMatch: ((element: HTMLElement) => void) | null = null;
+
+  override match(query: string | string[], pageContent: string, pageIndex: number) {
+    this.onPageSearched?.(pageIndex, pageContent);
+    return super.match(query, pageContent, pageIndex);
+  }
+
+  override scrollMatchIntoView({
+    element,
+    pageIndex,
+    matchIndex,
+  }: {
+    element: HTMLElement;
+    pageIndex: number;
+    matchIndex: number;
+  }): void {
+    const selected = this.selected;
+    // The same conditions as pdf.js's own method: only the current match, and only once.
+    if (!this._scrollMatches || !element || !selected) return;
+    if (matchIndex === -1 || matchIndex !== selected.matchIdx) return;
+    if (pageIndex === -1 || pageIndex !== selected.pageIdx) return;
+    this._scrollMatches = false;
+    this.onShowMatch?.(element);
+  }
+}
+
 export class ReaderViewer {
   readonly container: HTMLDivElement;
   readonly #eventBus = new EventBus();
@@ -88,6 +137,16 @@ export class ReaderViewer {
   readonly #abort = new AbortController();
   readonly #viewListeners = new Set<() => void>();
   readonly #pageListeners = new Set<(page: number) => void>();
+  readonly #finder: Finder;
+  readonly #findListeners = new Set<(status: FindStatus) => void>();
+  /** The search the find bar asked for last; an empty query means none. */
+  #findQuery = { text: '', matchCase: false };
+  #findOutcome: FindOutcome = 'idle';
+  #findWrapped = false;
+  /** Pages of this document whose text the find controller has read, and those without any. */
+  readonly #findRead = new Set<number>();
+  readonly #findScanned = new Set<number>();
+  #findReport: ReturnType<typeof setTimeout> | null = null;
 
   #doc: PDFDocumentProxy | null = null;
   /** Bumped per document so late callbacks of a replaced document are ignored. */
@@ -112,11 +171,20 @@ export class ReaderViewer {
       externalLinkTarget: LinkTarget.BLANK,
       externalLinkRel: 'noopener noreferrer',
     });
+    this.#finder = new Finder({
+      linkService: this.#linkService,
+      eventBus: this.#eventBus,
+      // Typing is debounced by the controller itself.
+      delay: FIND_DEBOUNCE_MS,
+    });
+    this.#finder.onPageSearched = (pageIndex, content) => this.#pageSearched(pageIndex, content);
+    this.#finder.onShowMatch = (element) => this.#showMatch(element);
     this.#viewer = new PDFViewer({
       container,
       viewer: container.firstElementChild as HTMLDivElement,
       eventBus: this.#eventBus,
       linkService: this.#linkService,
+      findController: this.#finder,
       // Links and note popups, but forms are drawn as part of the page, not as inputs.
       annotationMode: AnnotationMode.ENABLE,
       // No annotation editing at all (pdf.js would otherwise build its editor UI manager).
@@ -136,6 +204,19 @@ export class ReaderViewer {
       this.#viewChanged();
     });
     this.#eventBus.on('updateviewarea', () => this.#emitView());
+    this.#eventBus.on('updatefindcontrolstate', (event: { state?: number }) => {
+      this.#findOutcome =
+        this.#findQuery.text === ''
+          ? 'idle'
+          : event?.state === FindState.PENDING
+            ? 'pending'
+            : event?.state === FindState.NOT_FOUND
+              ? 'not-found'
+              : 'found';
+      this.#findWrapped = event?.state === FindState.WRAPPED;
+      this.#emitFind();
+    });
+    this.#eventBus.on('updatefindmatchescount', () => this.#emitFind());
     this.#eventBus.on('pagerendered', (event: { pageNumber?: number }) => {
       this.#settle();
       if (typeof event?.pageNumber === 'number') {
@@ -197,6 +278,7 @@ export class ReaderViewer {
     this.#settleView = null;
     this.#userActed = false;
     this.#zoomCarry = 1;
+    this.#resetFind();
     this.#viewer.setDocument(doc);
     this.#linkService.setDocument(doc, null);
     this.#viewChanged();
@@ -208,6 +290,7 @@ export class ReaderViewer {
     this.#doc = null;
     this.#pendingView = null;
     this.#settleView = null;
+    this.#resetFind();
     // pdf.js's own typings omit null here although the method handles it.
     this.#viewer.setDocument(null as unknown as PDFDocumentProxy);
     this.#linkService.setDocument(null, null);
@@ -395,6 +478,131 @@ export class ReaderViewer {
       destArray: [null, { name: 'XYZ' }, null, Math.max(rect[1], rect[3]) + REVEAL_ABOVE_PT, null],
       allowNegativeOffset: true,
     });
+  }
+
+  // ---- find ----
+
+  /** Subscribe to the state of the search. Returns an unsubscribe function. */
+  onFind(listener: (status: FindStatus) => void): () => void {
+    this.#findListeners.add(listener);
+    return () => this.#findListeners.delete(listener);
+  }
+
+  findStatus(): FindStatus {
+    const query = this.#findQuery.text;
+    if (!this.#doc || query === '') return IDLE_FIND;
+    const perPage = (this.#finder.pageMatches ?? []) as Array<unknown[] | undefined>;
+    const { current, total } = matchPosition(
+      Array.from(perPage, (matches) => matches?.length),
+      this.#finder.selected,
+    );
+    return {
+      query,
+      outcome: this.#findOutcome,
+      current,
+      total,
+      searched: this.#findRead.size,
+      pageCount: this.#doc.numPages,
+      scanned: this.#findScanned.size,
+      wrapped: this.#findWrapped,
+    };
+  }
+
+  /**
+   * Search the document for `query`: every match is highlighted, the first one from the page
+   * being read on is shown. `typing` lets the controller wait for a pause in the typing; an
+   * empty query clears the highlights.
+   */
+  find(query: string, options: { matchCase: boolean; typing?: boolean }): void {
+    if (!this.#doc) return;
+    this.#findQuery = { text: query, matchCase: options.matchCase };
+    this.#findOutcome = query === '' ? 'idle' : 'pending';
+    this.#findWrapped = false;
+    // An empty type is pdf.js's "the query is being typed"; any other starts at once.
+    this.#dispatchFind(options.typing ? '' : 'casesensitivitychange', false);
+    this.#emitFind();
+  }
+
+  /** Step to the next match, or to the previous one. Wraps around at either end. */
+  findAgain(previous: boolean): void {
+    if (!this.#doc || this.#findQuery.text === '') return;
+    this.#dispatchFind('again', previous);
+  }
+
+  /** The find bar closed: no query, no highlights. The text that was read is kept. */
+  closeFind(): void {
+    if (this.#findQuery.text === '' && this.#findOutcome === 'idle') return;
+    this.#findQuery = { text: '', matchCase: this.#findQuery.matchCase };
+    this.#findOutcome = 'idle';
+    this.#findWrapped = false;
+    this.#eventBus.dispatch('findbarclose', { source: this });
+    this.#emitFind();
+  }
+
+  #dispatchFind(type: string, findPrevious: boolean): void {
+    this.#eventBus.dispatch('find', {
+      source: this,
+      type,
+      query: this.#findQuery.text,
+      caseSensitive: this.#findQuery.matchCase,
+      entireWord: false,
+      highlightAll: true,
+      findPrevious,
+      matchDiacritics: false,
+    });
+  }
+
+  #resetFind(): void {
+    this.#findQuery = { text: '', matchCase: this.#findQuery.matchCase };
+    this.#findOutcome = 'idle';
+    this.#findWrapped = false;
+    this.#findRead.clear();
+    this.#findScanned.clear();
+    if (this.#findReport !== null) clearTimeout(this.#findReport);
+    this.#findReport = null;
+    this.#emitFind();
+  }
+
+  /** The find controller has the text of one more page (or searches a page again). */
+  #pageSearched(pageIndex: number, content: string): void {
+    if (!this.#findRead.has(pageIndex)) {
+      this.#findRead.add(pageIndex);
+      if (content.replace(/\s/g, '').length < MIN_TEXT_LAYER_CHARS) {
+        this.#findScanned.add(pageIndex);
+      }
+    }
+    // Pages arrive one by one, hundreds of them: the bar is told at most every few frames. The
+    // matches of this page are stored only after this call returns, hence never synchronously.
+    this.#findReport ??= setTimeout(() => {
+      this.#findReport = null;
+      this.#emitFind();
+    }, FIND_REPORT_MS);
+  }
+
+  #emitFind(): void {
+    const status = this.findStatus();
+    for (const listener of this.#findListeners) listener(status);
+  }
+
+  /**
+   * Bring the current match into view. A match that is already comfortably on screen stays
+   * where it is; otherwise it lands a third of the way down, clear of the find bar.
+   */
+  #showMatch(element: HTMLElement): void {
+    const view = this.container.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    const visible =
+      box.top >= view.top + FIND_CLEAR_TOP_PX &&
+      box.bottom <= view.bottom - FIND_CLEAR_BOTTOM_PX &&
+      box.left >= view.left &&
+      box.right <= view.left + this.container.clientWidth;
+    if (visible) return;
+    this.#acted();
+    this.container.scrollTop += box.top - (view.top + this.container.clientHeight / 3);
+    if (box.left < view.left || box.right > view.left + this.container.clientWidth) {
+      this.container.scrollLeft +=
+        box.left + box.width / 2 - (view.left + this.container.clientWidth / 2);
+    }
   }
 
   // ---- page navigation ----

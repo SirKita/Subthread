@@ -22,6 +22,11 @@ export interface RegionSelectCallbacks {
   onPick(pick: RegionPick): void;
   /** The mode switched on or off. */
   onModeChange?(active: boolean): void;
+  /**
+   * Escape was pressed: may the mode end now? Absent means yes. The reader says no while
+   * something that Escape closes first is open (a popover).
+   */
+  mayCancel?(): boolean;
 }
 
 export const REGION_MODE_CLASS = 'rd-region-mode';
@@ -157,6 +162,7 @@ export class RegionSelect {
 
   readonly #onKey = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape') return;
+    if (this.#callbacks.mayCancel?.() === false) return;
     event.preventDefault();
     this.cancel();
   };

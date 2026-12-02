@@ -16,9 +16,16 @@ import {
   Moon,
   Plus,
   Region,
+  Search,
   Sun,
 } from './icons';
 import { Menu, type MenuItem } from './Menu';
+
+/** A toolbar button that switches a part of the page on and off. */
+export interface ToolbarToggle {
+  on: boolean;
+  onToggle: () => void;
+}
 
 interface Props {
   /** File name of the open document; null when nothing is open. */
@@ -39,6 +46,8 @@ interface Props {
   /** Saved side questions are marked on the pages. */
   showMarks: boolean;
   onShowMarks: () => void;
+  /** The find bar. The button is there when the page provides it (the reader always does). */
+  find?: ToolbarToggle;
   onOpen: () => void;
   onSettings: () => void;
   /** A menu choice or page entry is finished: give the keyboard back to the document. */
@@ -73,8 +82,7 @@ const THEME_LABELS: Record<ReaderTheme, MessageKey> = {
 /**
  * The reader's own slim toolbar. Layout: document name on the left, page and zoom controls in
  * the middle, layout, theme, open and settings on the right. The left group has room before
- * the name for the outline button and the right group has room at its start for search; both
- * arrive in Phase 9.
+ * the name for the outline button; search sits at the start of the right group.
  */
 export function Toolbar(props: Props) {
   const { docName, status, theme } = props;
@@ -147,6 +155,16 @@ export function Toolbar(props: Props) {
       </div>
 
       <div class="rd-group rd-end">
+        {props.find && (
+          <IconButton
+            label={t('readerFind')}
+            disabled={none}
+            pressed={props.find.on}
+            onClick={props.find.onToggle}
+          >
+            <Search />
+          </IconButton>
+        )}
         <IconButton
           label={t('readerSelectRegion')}
           disabled={none}

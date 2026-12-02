@@ -131,3 +131,11 @@ export const Region = () => (
     <path d="M12.5 10.5v4M10.5 12.5h4" />
   </Icon>
 );
+
+/** A magnifying glass: find in the document. */
+export const Search = () => (
+  <Icon>
+    <circle cx="7" cy="7" r="4.25" />
+    <path d="m10.2 10.2 3.3 3.3" />
+  </Icon>
+);

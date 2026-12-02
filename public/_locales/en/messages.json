@@ -533,5 +533,62 @@
   "readerShowMarks": {
     "message": "Show marks",
     "description": "Checkable item in the PDF reader's page layout menu. When on, saved side questions are marked on the pages (a tint over the passage, a small marker in the margin)."
+  },
+
+  "readerFind": {
+    "message": "Find",
+    "description": "Tooltip/accessible name of the PDF reader toolbar button that opens the find bar (search in the open document), and the accessible name of the bar itself."
+  },
+  "readerFindInput": {
+    "message": "Find in document",
+    "description": "Placeholder, tooltip and accessible name of the text field in the PDF reader's find bar."
+  },
+  "readerFindCount": {
+    "message": "$1 of $2",
+    "description": "Count in the PDF reader's find bar: $1 is the position of the match the view is on, $2 the number of matches found. Example: 3 of 41. Keep very short."
+  },
+  "readerFindMatches": {
+    "message": "$1 matches",
+    "description": "Count in the PDF reader's find bar while a search is still running and the view is not on a match yet. $1 is the number of matches found so far (2 or more)."
+  },
+  "readerFindOneMatch": {
+    "message": "1 match",
+    "description": "The same count as readerFindMatches when exactly one match has been found so far."
+  },
+  "readerFindNone": {
+    "message": "No matches",
+    "description": "Shown in the PDF reader's find bar when the whole document was searched and nothing matches."
+  },
+  "readerFindPrevious": {
+    "message": "Previous match",
+    "description": "Tooltip/accessible name of the find bar button that goes to the previous match."
+  },
+  "readerFindNext": {
+    "message": "Next match",
+    "description": "Tooltip/accessible name of the find bar button that goes to the next match."
+  },
+  "readerFindMatchCase": {
+    "message": "Match case",
+    "description": "Tooltip/accessible name of the find bar switch that makes the search distinguish upper and lower case."
+  },
+  "readerFindMatchCaseShort": {
+    "message": "Aa",
+    "description": "Visible label of the Match case switch in the find bar: an upper-case and a lower-case letter. Usually not translated."
+  },
+  "readerFindClose": {
+    "message": "Close find",
+    "description": "Tooltip/accessible name of the button that closes the PDF reader's find bar."
+  },
+  "readerFindProgress": {
+    "message": "Searching… page $1 of $2",
+    "description": "Shown under the find bar while the first search of a large document is still reading its pages. $1 is the number of pages read so far, $2 the number of pages in the document."
+  },
+  "readerFindScanned": {
+    "message": "$1 scanned pages can't be searched.",
+    "description": "Shown once under the find bar when some pages of the document are pictures without text. $1 is the number of such pages (2 or more)."
+  },
+  "readerFindScannedOne": {
+    "message": "1 scanned page can't be searched.",
+    "description": "The same note as readerFindScanned when exactly one page is a picture without text."
   }
 }

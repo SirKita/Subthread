@@ -19,6 +19,10 @@
   --rd-selection: rgb(0 90 255 / 0.22);
   --rd-mark-tint: rgb(255 196 0 / 0.3);
   --rd-mark-line: rgb(204 136 0 / 0.95);
+  /* Search matches: green for all of them, magenta for the one the view is on. Neither is the
+     amber of a thread's tint nor the blue of a selection. */
+  --rd-find: rgb(0 168 120 / 0.3);
+  --rd-find-current: rgb(226 0 128 / 0.42);
 }
 
 :root[data-theme='dark'] {
@@ -38,6 +42,8 @@
   --rd-selection: rgb(110 160 255 / 0.4);
   --rd-mark-tint: rgb(255 214 102 / 0.26);
   --rd-mark-line: rgb(255 214 102 / 0.9);
+  --rd-find: rgb(0 224 164 / 0.36);
+  --rd-find-current: rgb(255 96 188 / 0.58);
 }
 
 html,
@@ -150,7 +156,8 @@ body {
 }
 
 :is(.rd-button, .rd-primary, .rd-secondary, .rd-link, .rd-recent-open, .rd-menu-item):focus-visible,
-.rd-page-input:focus {
+.rd-page-input:focus,
+.rd-find-input:focus {
   outline: 2px solid color-mix(in srgb, var(--rd-accent) 60%, transparent);
   outline-offset: 1px;
 }
@@ -599,4 +606,71 @@ body {
   background: var(--rd-accent);
   outline: none;
   box-shadow: 0 0 0 2px var(--rd-accent-soft);
+}
+
+/* ---- find ---- */
+
+/* The find bar: under the toolbar, over the top right corner of the pages. */
+.rd-find {
+  position: absolute;
+  top: 8px;
+  right: 24px;
+  z-index: 3;
+  box-sizing: border-box;
+  max-width: calc(100% - 32px);
+  padding: 5px 6px;
+  background: var(--rd-surface);
+  border: 1px solid var(--rd-border);
+  border-radius: 8px;
+  box-shadow: var(--rd-shadow);
+}
+
+.rd-find-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rd-find-input {
+  box-sizing: border-box;
+  width: 210px;
+  min-width: 60px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--rd-border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.rd-find-input.rd-find-missing {
+  border-color: var(--rd-danger);
+}
+
+.rd-find-count {
+  min-width: 62px;
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+  opacity: 0.75;
+}
+
+.rd-find-case {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rd-find-note {
+  padding: 5px 4px 2px;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+/* Matches are drawn by pdf.js in the text layer, above the page canvas, so the dark theme's
+   filter does not reach them: each theme sets its own pair of colours. */
+.pdfViewer .textLayer .highlight {
+  --highlight-bg-color: var(--rd-find);
+  --highlight-selected-bg-color: var(--rd-find-current);
 }

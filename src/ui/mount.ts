@@ -23,6 +23,8 @@ export interface MountedUi<C extends SurfaceContext = SurfaceContext> {
   select(ctx: C, rect: AnchorRect): void;
   /** Open a saved thread in the popover, anchored at `rect` (the mark that was clicked). */
   openThread(thread: ThreadRecord<C>, rect: AnchorRect): void;
+  /** Whether the toolbar or a popover is on screen right now. */
+  isOpen(): boolean;
   /** Force light or dark (the reader's own theme), or pass null to follow the OS. */
   setTheme(theme: ForcedTheme): void;
   /**
@@ -61,6 +63,7 @@ export function mountUi<C extends SurfaceContext>(
     host,
     select: (ctx, rect) => controller.send({ type: 'select', ctx, rect }),
     openThread: (thread, rect) => controller.send({ type: 'open-thread', thread, rect }),
+    isOpen: () => shadow.querySelector('.st-popover, .st-toolbar') !== null,
     setTheme,
     reset() {
       generation++;
