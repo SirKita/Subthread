@@ -303,6 +303,19 @@
   white-space: nowrap;
 }
 
+/* A short tag in front of a row's title (the reader: "p. 14"). It takes its colour from the
+   row, so it needs no rule of its own per theme. */
+.st-history-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
 .st-history-snippet {
   opacity: 0.75;
   overflow: hidden;

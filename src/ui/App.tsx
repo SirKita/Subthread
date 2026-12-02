@@ -45,22 +45,28 @@ export function App<C extends SurfaceContext>({ surface, controller }: Props<C>)
   useEffect(() => {
     let debounce: number | undefined;
 
+    // No usable selection: the toolbar of a selection goes. A toolbar the page asked for (a
+    // region drawn on a PDF page) never had one and stays: this runs a moment after any
+    // mouse release, including the one on the page's own button that started the drawing.
+    const dropSelectionToolbar = (): void =>
+      setToolbar((current) => (current?.fromSelection ? null : current));
+
     const showToolbarForSelection = () => {
       const selection = window.getSelection();
       // Never offer Explain/Ask for text selected inside our own popover.
       if (!selection || isSelectionInOwnUi(selection)) {
-        setToolbar(null);
+        dropSelectionToolbar();
         return;
       }
       const ctx = surface.adapter.extract(selection);
       if (!ctx) {
-        setToolbar(null);
+        dropSelectionToolbar();
         return;
       }
       // Capture context and rect at show time — clicking the toolbar must not re-read them.
       const rect = selection.getRangeAt(0).getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) {
-        setToolbar(null);
+        dropSelectionToolbar();
         return;
       }
       setToolbar({ ctx, rect: snapshotRect(rect), fromSelection: true });
@@ -74,10 +80,7 @@ export function App<C extends SurfaceContext>({ surface, controller }: Props<C>)
 
     const onSelectionChange = () => {
       const selection = window.getSelection();
-      if (!selection || selection.isCollapsed) {
-        // A toolbar the page asked for has no selection to lose.
-        setToolbar((current) => (current?.fromSelection ? null : current));
-      }
+      if (!selection || selection.isCollapsed) dropSelectionToolbar();
     };
 
     const onMouseDown = (event: MouseEvent) => {
@@ -96,6 +99,7 @@ export function App<C extends SurfaceContext>({ surface, controller }: Props<C>)
     // Toolbar-icon click, routed from the background worker.
     const onRuntimeMessage = (raw: unknown): undefined => {
       if ((raw as { type?: string })?.type !== 'open-history') return;
+      if (surface.canOpenHistory?.() === false) return;
       setToolbar(null);
       setPopoverCtx(null);
       setPopover({ id: nextId.current++, kind: 'history' });

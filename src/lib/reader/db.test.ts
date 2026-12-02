@@ -46,8 +46,9 @@ describe('reader document store', () => {
       };
       open.onerror = () => reject(open.error);
     });
-    expect(names.sort()).toEqual([DOCUMENTS_STORE, PAGE_TEXT_STORE]);
-    expect(DB_VERSION).toBe(2);
+    // The threads store (db-threads.test.ts) lives in the same database since version 3.
+    expect(names.sort()).toEqual([DOCUMENTS_STORE, PAGE_TEXT_STORE, 'threads']);
+    expect(DB_VERSION).toBe(3);
   });
 
   it('upgrades a version 1 database in place, keeping its documents', async () => {

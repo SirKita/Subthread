@@ -288,6 +288,24 @@ describe('toolbar icon and the PDF reader', () => {
     expect(tabs.create).toHaveBeenCalledExactlyOnceWith({ url: READER_URL });
   });
 
+  it('on a reader tab the icon asks that page for its history and opens no second reader', async () => {
+    await handleActionClick({ id: 11, url: READER_URL + '#doc=' + 'a'.repeat(64) });
+    expect(tabs.sendMessage).toHaveBeenCalledExactlyOnceWith(11, { type: 'open-history' });
+    expect(tabs.create).not.toHaveBeenCalled();
+  });
+
+  it('a reader tab whose page does not listen yet still gets no second reader', async () => {
+    tabs.sendMessage.mockRejectedValue(new Error('Receiving end does not exist.'));
+    await handleActionClick({ id: 12, url: READER_URL });
+    expect(tabs.create).not.toHaveBeenCalled();
+  });
+
+  it('another page of the extension is not a reader tab', async () => {
+    tabs.sendMessage.mockRejectedValue(new Error('Receiving end does not exist.'));
+    await handleActionClick({ id: 13, url: READER_URL.replace('reader.html', 'options.html') });
+    expect(tabs.create).toHaveBeenCalledExactlyOnceWith({ url: READER_URL });
+  });
+
   it('without a tab id the icon opens the reader', async () => {
     await handleActionClick({});
     expect(tabs.sendMessage).not.toHaveBeenCalled();

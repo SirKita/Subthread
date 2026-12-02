@@ -24,4 +24,15 @@ export interface SurfaceHistory<C> {
   list(sourceId: string): Promise<Array<ThreadRecord<C>>>;
   remove(sourceId: string, threadId: string): Promise<void>;
   clear(sourceId: string): Promise<void>;
+  /** A short tag for a row of the list (the reader: the page number). Absent: no tag. */
+  rowLabel?(thread: ThreadRecord<C>): string | undefined;
+  /** The wording of the button that clears the list. Absent: the claude.ai one. */
+  clearLabel?: string;
+  /** What an empty list says. Absent: the claude.ai wording. */
+  emptyLabel?: string;
+  /**
+   * Called when a saved thread is opened from the list: bring what it is about into view (the
+   * reader scrolls to its mark).
+   */
+  reveal?(thread: ThreadRecord<C>): void;
 }

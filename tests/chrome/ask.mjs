@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import sharp from 'sharp';
 import { launch } from './cdp.mjs';
 import {
   createSuite,
@@ -21,65 +20,25 @@ import {
   sleep,
   workDir,
 } from './harness.mjs';
-import { clickText, dragSelect, goToPage, mounted, openByDrop, rendered } from './reader-page.mjs';
+import { clickText, goToPage, mounted, openByDrop, rendered } from './reader-page.mjs';
+import {
+  ANSWER,
+  answerEvents,
+  firstMessage,
+  FOLLOW_UP,
+  pageTags,
+  SHADOW,
+  uiDriver,
+} from './reader-ui.mjs';
 
 const CTRL = 2;
 const API = 'https://api.anthropic.com/v1/messages';
-const UI = `document.querySelector('subthread-ui')`;
-const SHADOW = `${UI}.shadowRoot`;
 const COLOURS = resolve(dirname(fileURLToPath(import.meta.url)), 'claude-colours.json');
 
 // The one document prompt, verbatim from the Phase 8b brief, with web search on.
 const SYSTEM =
   'You are a helper for quick side questions, built into a PDF reader. The user is reading a document and has highlighted a passage or selected a region of a page; they want a quick side answer without leaving the page. When they ask for an explanation, explain the passage or region as it is used in this document, in 2–3 plain sentences. If it is a term, define it as it is used here. If it is a claim, say what it means and why it matters here. If it is a figure, table or equation, say what it shows and how to read it. When they ask a question, answer it concisely: at most 5 sentences, unless the question clearly needs more. Write plain prose only: no headers, no bullet points, no markdown, no LaTeX, no preamble, and do not restate the passage or refer to it as "the highlighted passage"; just answer directly. Use the document pages you are given to interpret the selection and the question. If they do not settle the meaning, answer from your own knowledge: do not hedge, and do not tell the user to verify something you already know. Use web search only when the answer depends on current, recent, or verifiable specifics (news, prices, versions, named people or organizations, dates, or claims you would otherwise be guessing at). When you search, keep the answer as short as before and cite sources. Answer in the language of the user\'s question. When there is no question, answer in the language of the document.';
 const EXPLAIN_INSTRUCTION = 'Explain the highlight as used in this document.';
-
-const ANSWER = ['A first side answer ', 'about the page.'];
-const FOLLOW_UP = ['A follow-up ', 'answer.'];
-
-/** A Messages API stream that answers with `pieces`, one text delta each. */
-function answerEvents(pieces, usage) {
-  return [
-    { type: 'message_start', message: { usage: { input_tokens: 40, output_tokens: 1, ...usage } } },
-    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-    ...pieces.map((text) => ({
-      type: 'content_block_delta',
-      index: 0,
-      delta: { type: 'text_delta', text },
-    })),
-    { type: 'content_block_stop', index: 0 },
-    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 6 } },
-    { type: 'message_stop' },
-  ];
-}
-
-const normalize = (text) => text.replace(/\s+/g, ' ').trim();
-const pageTags = (text) => [...text.matchAll(/<page number="(\d+)"/g)].map((m) => Number(m[1]));
-/**
- * The blocks of a request's first message, in a form that is easy to assert on. The message is
- * the document part (labelled page images, then the document block, which carries the first
- * cache breakpoint) followed by the selection part (which ends with the second).
- */
-function firstMessage(body) {
-  const content = body.messages[0].content;
-  const documentAt = content.findIndex((block) => block.cache_control);
-  const stable = content.slice(0, documentAt + 1);
-  const last = content.at(-1);
-  return {
-    content,
-    /** Everything up to and including the document block. */
-    stable,
-    /** The page images (not a region's crop). */
-    images: stable.filter((block) => block.type === 'image'),
-    kinds: content.map((block) => block.type),
-    /** The text of the document block. */
-    text: content[documentAt].text,
-    /** The text of the last block: the selection and what is asked. */
-    selection: last.text,
-    breakpoints: content.flatMap((block, index) => (block.cache_control ? [index] : [])),
-    last,
-  };
-}
 
 export async function run() {
   const suite = createSuite('ask');
@@ -145,111 +104,29 @@ export async function run() {
       `(() => { window.__debug = []; const original = console.debug.bind(console); console.debug = (...args) => { window.__debug.push(args); original(...args); }; return true; })()`,
     );
 
-    // ---- helpers for the shared UI inside its shadow root ----
-    const shown = (selector) => `!!${SHADOW}.querySelector(${JSON.stringify(selector)})`;
-    const uiText = (selector) =>
-      reader.evaluate(
-        `[...${SHADOW}.querySelectorAll(${JSON.stringify(selector)})].map((n) => n.textContent)`,
-      );
-    const uiRect = (selector) =>
-      reader.evaluate(`(() => {
-        const el = ${SHADOW}.querySelector(${JSON.stringify(selector)});
-        if (!el) return null;
-        const b = el.getBoundingClientRect();
-        return { x: b.left, y: b.top, w: b.width, h: b.height, right: b.right, bottom: b.bottom };
-      })()`);
-    const clickIn = async (selector, text) => {
-      const at = await reader.evaluate(`(() => {
-        const el = [...${SHADOW}.querySelectorAll(${JSON.stringify(selector)})].find((n) => n.textContent.trim() === ${JSON.stringify(text)} || n.title === ${JSON.stringify(text)});
-        if (!el) return null;
-        const b = el.getBoundingClientRect();
-        return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
-      })()`);
-      if (!at) throw new Error(`no ${selector} "${text}" in the popover UI`);
-      await reader.clickAt(at.x, at.y);
-    };
-    const colours = (selector) =>
-      reader.evaluate(`(() => {
-        const style = getComputedStyle(${SHADOW}.querySelector(${JSON.stringify(selector)}));
-        return { background: style.backgroundColor, color: style.color };
-      })()`);
-    const viewer = () =>
-      reader.evaluate(`({
-        scrollTop: Math.round(document.querySelector('.rd-viewer').scrollTop),
-        zoom: document.querySelector('.rd-zoom-value')?.textContent ?? '',
-        page: document.querySelector('.rd-page-input')?.value ?? '',
-        theme: document.documentElement.dataset.theme,
-        hostTheme: ${UI}?.getAttribute('data-theme') ?? null,
-      })`);
-    /** Close whatever is open and drop the selection, so a check starts from a quiet page. */
-    const tidy = async () => {
-      await reader.front();
-      await reader.key('Escape', { code: 'Escape', keyCode: 27 });
-      await reader.evaluate(`(getSelection().removeAllRanges(), true)`);
-      await reader.waitFor(`!${shown('.st-popover')} && !${shown('.st-toolbar')}`, {
-        label: 'no popover and no toolbar',
-        timeout: 5000,
-      });
-    };
-    /** Drag over one line of page text and wait for the Explain / Ask toolbar. */
-    const select = async (spanIndex, pageNumber = 1) => {
-      // Pressing the mouse on text that is already selected would drag that text instead.
-      await reader.evaluate(`(getSelection().removeAllRanges(), true)`);
-      const line = await dragSelect(reader, spanIndex, pageNumber);
-      await reader.waitFor(shown('.st-toolbar'), { label: 'selection toolbar', timeout: 5000 });
-      const highlight = normalize(await reader.evaluate(`getSelection().toString()`));
-      const rect = await reader.evaluate(
-        `(() => { const b = getSelection().getRangeAt(0).getBoundingClientRect(); return { x: b.left, y: b.top, right: b.right, bottom: b.bottom }; })()`,
-      );
-      return { line, highlight, rect };
-    };
-    /** Wait until `count` answers are on screen and the popover is ready for a follow-up. */
-    const answered = (count, timeout = 30000) =>
-      reader.waitFor(
-        `${SHADOW}.querySelectorAll('.st-answer').length === ${count} && ${shown('.st-footer button')}`,
-        { label: `answer ${count}`, timeout },
-      );
-    const inputFocused = () =>
-      reader.waitFor(`${SHADOW}.activeElement?.classList.contains('st-question') === true`, {
-        label: 'question input focused',
-        timeout: 5000,
-      });
-    const ask = async (question) => {
-      await inputFocused();
-      await reader.type(question);
-      await reader.key('Enter', { code: 'Enter', keyCode: 13 });
-    };
-    /** Select, press Explain and return the request it made once the answer is shown. */
-    const explain = async (spanIndex, pageNumber = 1, timeout = 30000) => {
-      const before = calls.length;
-      const selection = await select(spanIndex, pageNumber);
-      await clickIn('.st-toolbar button', 'Explain');
-      await answered(1, timeout);
-      expect(calls.length === before + 1, 'one request for one Explain');
-      return { ...selection, call: calls.at(-1), body: calls.at(-1).body };
-    };
-    const pageTexts = () =>
-      reader.evaluate(
-        `new Promise((resolve, reject) => { const open = indexedDB.open('subthread-reader'); open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; const get = db.transaction('pageText').objectStore('pageText').getAll(); get.onsuccess = () => { db.close(); resolve(get.result.map((r) => ({ docId: r.docId, page: r.page, hasText: r.hasText, chars: r.text.length }))); }; }; })`,
-      );
+    const {
+      shown,
+      uiText,
+      uiRect,
+      clickIn,
+      colours,
+      viewer,
+      tidy,
+      select,
+      answered,
+      inputFocused,
+      ask,
+      explain,
+      pageTexts,
+      storedThreads,
+      decode,
+      regionMode,
+      dragBox,
+    } = uiDriver(reader, calls);
     const tabs = async (path) =>
       (await chrome.send('Target.getTargets')).targetInfos.filter(
         (t) => t.type === 'page' && t.url.startsWith(EXT + path),
       );
-    const decode = async (block) => {
-      const bytes = Buffer.from(block.source.data, 'base64');
-      const meta = await sharp(bytes).metadata();
-      const stats = await sharp(bytes).greyscale().stats();
-      return {
-        format: meta.format,
-        width: meta.width,
-        height: meta.height,
-        bytes: bytes.length,
-        mean: Math.round(stats.channels[0].mean),
-        min: stats.channels[0].min,
-        tokens: Math.ceil(meta.width / 28) * Math.ceil(meta.height / 28),
-      };
-    };
 
     // ---------- selection, and nothing sent before the user asks ----------
     let first = null; // the Explain request of the text fixture, reused by later checks
@@ -310,10 +187,9 @@ export async function run() {
       expect(waiting.pending && waiting.answers === 0, 'the waiting dots show until the answer');
       expect(!waiting.toolbar, 'the toolbar is gone once the popover is open');
       expect(answer === ANSWER.join(''), 'the streamed pieces form the answer: ' + answer);
-      expect(!header.includes('History'), 'no History button in the reader: ' + header);
       expect(
-        JSON.stringify(header) === '["Settings","Close"]',
-        'no PDF reader button in the reader, Settings and Close stay: ' + header,
+        JSON.stringify(header) === '["History","Settings","Close"]',
+        'History, Settings and Close; no PDF reader button in the reader: ' + header,
       );
       expect(
         firstHighlight.startsWith(headerText.replace(/…$/, '').trim().slice(0, 20)),
@@ -469,7 +345,7 @@ export async function run() {
     );
 
     await check(
-      'after each answer the console gets usage counters only; nothing is saved',
+      'after each answer the console gets usage counters only; the thread is saved as a reference',
       async () => {
         const debug = await reader.evaluate(`window.__debug`);
         const stored = await worker.evaluate(
@@ -505,8 +381,38 @@ export async function run() {
         expect(leaked.length === 0, 'no console line carries user or document text: ' + leaked);
         expect(
           JSON.stringify(stored) === '["settings"]',
-          'no thread was saved to storage: ' + stored,
+          'reader threads do not go to chrome.storage: ' + stored,
         );
+        // The thread of this popover is in the reader's own database, as a reference only.
+        const threads = await storedThreads();
+        const thread = threads[0];
+        expect(threads.length === 1, 'one thread for one popover: ' + threads.length);
+        expect(
+          Object.keys(thread).sort().join(',') ===
+            'createdAt,docId,exchanges,id,kind,mode,page,quote,rects,updatedAt',
+          'a reference: ' + Object.keys(thread).sort(),
+        );
+        expect(
+          thread.kind === 'text' &&
+            thread.page === 1 &&
+            thread.quote === firstHighlight &&
+            /^[0-9a-f]{64}$/.test(thread.docId) &&
+            thread.rects.length >= 1 &&
+            thread.rects.every((r) => r.length === 4 && r.every((n) => typeof n === 'number')),
+          'page, kind, quote and rects in PDF points',
+        );
+        expect(
+          thread.exchanges.length === 3 &&
+            thread.exchanges[0].answer === ANSWER.join('') &&
+            thread.exchanges[1].question === 'Why does it matter',
+          'the exchanges of the popover',
+        );
+        const serialized = JSON.stringify(thread);
+        expect(
+          !serialized.includes('Page 1 of 3') && serialized.length < 2000,
+          'no page text and no image bytes in the stored thread: ' + serialized.length + ' chars',
+        );
+        report.storedThread = thread;
         expect(
           texts.length === 3 && texts.every((t) => t.hasText && t.chars > 500),
           'the text of the three pages the request used is cached',
@@ -875,36 +781,6 @@ export async function run() {
     );
 
     // ---------- region select ----------
-    const regionMode = () =>
-      reader.evaluate(`({
-        on: document.querySelector('.rd-viewer').classList.contains('rd-region-mode'),
-        pressed: [...document.querySelectorAll('.rd-toolbar button')].find((b) => b.title === 'Select region')?.getAttribute('aria-pressed'),
-        band: !!document.querySelector('.rd-region-band'),
-      })`);
-    /** Drag a rectangle with the real mouse; `during` runs while the button is still down. */
-    const dragBox = async (from, to, during) => {
-      await reader.send('Input.dispatchMouseEvent', {
-        type: 'mouseMoved',
-        x: from.x,
-        y: from.y,
-        button: 'none',
-        buttons: 0,
-      });
-      await reader.mouse('mousePressed', from.x, from.y);
-      for (let i = 1; i <= 6; i++) {
-        await reader.send('Input.dispatchMouseEvent', {
-          type: 'mouseMoved',
-          x: from.x + ((to.x - from.x) * i) / 6,
-          y: from.y + ((to.y - from.y) * i) / 6,
-          button: 'left',
-          buttons: 1,
-        });
-      }
-      const seen = during ? await during() : null;
-      await reader.mouse('mouseReleased', to.x, to.y);
-      await sleep(250);
-      return seen;
-    };
     /** A copy of a request body for the status report: text shortened, image data elided. */
     const writeSample = (name, body) => {
       const sample = JSON.parse(JSON.stringify(body));

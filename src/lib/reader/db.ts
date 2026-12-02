@@ -1,11 +1,17 @@
 // Reader data on the extension origin, in IndexedDB. A small promise wrapper over the IndexedDB
 // API, no runtime dependency. Extension-page IndexedDB needs no permission (and no
-// unlimitedStorage). Two stores:
+// unlimitedStorage). Three stores:
 //
 //   documents  one record per opened PDF: name, reading position, a handle to the file
 //   pageText   the extracted text of single pages, kept so a question does not extract it again
+//   threads    saved side questions, filed under the document they are about
 //
-// Page text belongs to its document: it goes when the document record goes.
+// Page text belongs to its document record: it goes when the record goes. Threads belong to the
+// file's content (docId), not to the record: removing a document from the recent files keeps
+// them, and opening the same file again brings them back.
+import type { Mode } from '../api/prompts';
+import type { SideExchange } from '../context/budget';
+import type { PdfRect } from './selection';
 import type { ViewState } from './view-state';
 
 export interface DocRecord {
@@ -33,15 +39,42 @@ export interface PageTextRecord {
   hasText: boolean;
 }
 
+/**
+ * A saved side question about a PDF. A reference only: where in which document, and what was
+ * asked and answered. Never page text and never image bytes; the context of a follow-up is
+ * built again from the open PDF.
+ */
+export interface ThreadRefRecord {
+  id: string;
+  docId: string;
+  /** 1-based page the selection is on. */
+  page: number;
+  kind: 'text' | 'region';
+  /** Where on the page, in PDF points. */
+  rects: PdfRect[];
+  /** The quoted passage. Text selections only: a region quotes nothing. */
+  quote?: string;
+  mode: Mode;
+  createdAt: number;
+  updatedAt: number;
+  /** Questions, answers and the web sources an answer cited. */
+  exchanges: SideExchange[];
+}
+
 export const DB_NAME = 'subthread-reader';
-/** 1: documents. 2: adds pageText. */
-export const DB_VERSION = 2;
+/** 1: documents. 2: adds pageText. 3: adds threads. */
+export const DB_VERSION = 3;
 export const DOCUMENTS_STORE = 'documents';
 export const PAGE_TEXT_STORE = 'pageText';
+export const THREADS_STORE = 'threads';
+/** A document keeps this many threads; the one updated longest ago goes first. */
+export const MAX_THREADS_PER_DOCUMENT = 500;
 /** The store keeps this many documents; the one opened longest ago goes first. */
 export const MAX_DOCUMENTS = 20;
 
 const BY_LAST_OPENED = 'lastOpened';
+/** Threads by document, oldest update first: [docId, updatedAt]. */
+const BY_DOCUMENT = 'byDocument';
 
 let connection: Promise<IDBDatabase> | null = null;
 
@@ -57,6 +90,10 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(PAGE_TEXT_STORE)) {
         db.createObjectStore(PAGE_TEXT_STORE, { keyPath: ['docId', 'page'] });
+      }
+      if (!db.objectStoreNames.contains(THREADS_STORE)) {
+        const store = db.createObjectStore(THREADS_STORE, { keyPath: 'id' });
+        store.createIndex(BY_DOCUMENT, ['docId', 'updatedAt']);
       }
     };
     request.onsuccess = () => {
@@ -96,20 +133,22 @@ function finished(tx: IDBTransaction): Promise<void> {
 interface Stores {
   documents: IDBObjectStore;
   pageText: IDBObjectStore;
+  threads: IDBObjectStore;
 }
 
-/** Run `work` in one transaction over both stores. */
+/** Run `work` in one transaction over the stores. */
 async function withStores<T>(
   mode: IDBTransactionMode,
   work: (stores: Stores) => Promise<T> | T,
 ): Promise<T> {
   const db = await openDb();
-  const tx = db.transaction([DOCUMENTS_STORE, PAGE_TEXT_STORE], mode);
+  const tx = db.transaction([DOCUMENTS_STORE, PAGE_TEXT_STORE, THREADS_STORE], mode);
   const done = finished(tx);
   try {
     const value = await work({
       documents: tx.objectStore(DOCUMENTS_STORE),
       pageText: tx.objectStore(PAGE_TEXT_STORE),
+      threads: tx.objectStore(THREADS_STORE),
     });
     await done;
     return value;
@@ -178,7 +217,7 @@ export function saveView(docId: string, view: ViewState): Promise<boolean> {
   });
 }
 
-/** Remove a document and its page text. */
+/** Remove a document and its page text. Its threads stay (see the top of this file). */
 export function deleteDocument(docId: string): Promise<void> {
   return withStores('readwrite', async ({ documents, pageText }) => {
     await result(documents.delete(docId));
@@ -186,7 +225,7 @@ export function deleteDocument(docId: string): Promise<void> {
   });
 }
 
-/** Remove every document and all page text. */
+/** Remove every document and all page text. Threads stay. */
 export function clearDocuments(): Promise<void> {
   return withStores('readwrite', async ({ documents, pageText }) => {
     await result(documents.clear());
@@ -215,4 +254,72 @@ export function putPageText(record: PageTextRecord): Promise<boolean> {
 /** How many pages of a document have their text stored. */
 export function countPageTexts(docId: string): Promise<number> {
   return withStores('readonly', ({ pageText }) => result(pageText.count(pagesOf(docId))));
+}
+
+// ---- threads ----
+
+/** Every thread of one document in the byDocument index. */
+const threadsOf = (docId: string): IDBKeyRange =>
+  IDBKeyRange.bound([docId, -Infinity], [docId, Infinity]);
+
+/**
+ * Store (or replace) a thread, then drop the threads of that document that were updated
+ * longest ago until at most `cap` remain. The thread being stored is never the one dropped.
+ */
+export function putDocThread(
+  record: ThreadRefRecord,
+  cap: number = MAX_THREADS_PER_DOCUMENT,
+): Promise<void> {
+  return withStores('readwrite', async ({ threads }) => {
+    await result(threads.put(record));
+    const index = threads.index(BY_DOCUMENT);
+    const range = threadsOf(record.docId);
+    let excess = (await result(index.count(range))) - Math.max(1, cap);
+    if (excess <= 0) return;
+    const oldestIds = await result(index.getAllKeys(range, excess + 1));
+    for (const id of oldestIds) {
+      if (excess <= 0) break;
+      if (id === record.id) continue;
+      await result(threads.delete(id));
+      excess--;
+    }
+  });
+}
+
+/** The threads of one document, most recently updated first. */
+export function listDocThreads(docId: string): Promise<ThreadRefRecord[]> {
+  return withStores('readonly', async ({ threads }) => {
+    const oldestFirst = await result<ThreadRefRecord[]>(
+      threads.index(BY_DOCUMENT).getAll(threadsOf(docId)),
+    );
+    return oldestFirst.reverse();
+  });
+}
+
+export function deleteDocThread(id: string): Promise<void> {
+  return withStores('readwrite', async ({ threads }) => {
+    await result(threads.delete(id));
+  });
+}
+
+/** Remove every thread of one document. */
+export function clearDocThreads(docId: string): Promise<void> {
+  return withStores('readwrite', async ({ threads }) => {
+    const ids = await result(threads.index(BY_DOCUMENT).getAllKeys(threadsOf(docId)));
+    for (const id of ids) await result(threads.delete(id));
+  });
+}
+
+/** How many threads are stored, for one document or (without an id) for all of them. */
+export function countDocThreads(docId?: string): Promise<number> {
+  return withStores('readonly', ({ threads }) =>
+    result(docId ? threads.index(BY_DOCUMENT).count(threadsOf(docId)) : threads.count()),
+  );
+}
+
+/** Remove every thread of every document (the settings page's "Clear all history"). */
+export function clearAllDocThreads(): Promise<void> {
+  return withStores('readwrite', async ({ threads }) => {
+    await result(threads.clear());
+  });
 }

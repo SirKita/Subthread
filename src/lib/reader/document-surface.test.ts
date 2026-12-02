@@ -5,6 +5,7 @@ import { CONFIG } from '../../../tests/ui-harness';
 import type { Block } from '../api/claude-client';
 import { GROUNDING_SEARCH } from '../api/prompts';
 import type { assembleContext, ContextInput, DocumentContextParts } from './document-context';
+import type { DocumentHistory } from './document-history';
 import type { PageImage } from './page-image';
 import { createDocumentSurface, type DocumentSurfaceHost } from './document-surface';
 import type { DocumentContext } from './selection';
@@ -45,6 +46,28 @@ const partsOf = (input: ContextInput, partial = false): DocumentContextParts => 
   imageCount: 1,
   estimatedTokens: 2300,
 });
+
+/** A history that only remembers which contexts are saved and can announce a change. */
+function fakeHistory() {
+  const saved = new Set<DocumentContext>();
+  const listeners = new Set<(docId: string) => void>();
+  const history: DocumentHistory = {
+    sourceIdOf: (ctx) => ctx.docId,
+    save: async () => true,
+    list: async () => [],
+    remove: async () => {},
+    clear: async () => {},
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    isSaved: (ctx) => saved.has(ctx),
+  };
+  return Object.assign(history, {
+    saved,
+    emit: (docId: string) => listeners.forEach((listener) => listener(docId)),
+  });
+}
 
 function setup(options: { partial?: boolean; docId?: string | null } = {}) {
   const open = { docId: options.docId === undefined ? DOC_ID : options.docId };
@@ -193,10 +216,47 @@ describe('createDocumentSurface', () => {
     expect(JSON.stringify(debug.mock.calls)).not.toContain('private');
   });
 
-  it('has no history, no input guard and no PDF reader button, and passes view changes on', () => {
+  it('files history under the open document, and the icon opens it only with a document', () => {
+    const open = setup();
+    expect(open.surface.historySourceId()).toBe(DOC_ID);
+    expect(open.surface.canOpenHistory!()).toBe(true);
+    const closed = setup({ docId: null });
+    expect(closed.surface.historySourceId()).toBeUndefined();
+    expect(closed.surface.canOpenHistory!()).toBe(false);
+  });
+
+  it('keeps threads in the history it is given, and none without one', () => {
+    expect(setup().surface.history).toBeUndefined();
+    const history = fakeHistory();
+    const host = setup().host;
+    expect(createDocumentSurface(host, { history }).history).toBe(history);
+  });
+
+  it('a selection is pending only until a saved thread marks it', () => {
+    const history = fakeHistory();
+    const { host } = setup();
+    const surface = createDocumentSurface(host, { history });
+    const shown = (): unknown => vi.mocked(host.showPending!).mock.calls.at(-1)?.[0];
+    const ctx = ctxOf();
+
+    surface.onActiveContext!(ctx);
+    expect(shown()).toBe(ctx);
+    // The first answer is saved: from now on the thread's own mark shows the place.
+    history.saved.add(ctx);
+    history.emit(DOC_ID);
+    expect(shown()).toBeNull();
+    // A thread reopened from the list is saved from the start.
+    surface.onActiveContext!(null);
+    surface.onActiveContext!(ctx);
+    expect(shown()).toBeNull();
+    // Deleted while its popover is open: it is an unsaved selection again.
+    history.saved.delete(ctx);
+    history.emit(DOC_ID);
+    expect(shown()).toBe(ctx);
+  });
+
+  it('has no input guard and no PDF reader button, and passes view changes on', () => {
     const { surface, host, stop } = setup();
-    expect(surface.historySourceId()).toBeUndefined();
-    expect(surface.history).toBeUndefined();
     expect(surface.inputGuard).toBe(false);
     expect(surface.readerButton).toBe(false);
     const listener = vi.fn();

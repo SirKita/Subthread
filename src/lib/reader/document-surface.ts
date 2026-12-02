@@ -8,6 +8,7 @@ import { t } from '../i18n';
 import { readerContextStop } from '../storage/settings';
 import type { Surface } from '../../ui/surface';
 import { assembleContext, type ContextDeps, type DocumentContextParts } from './document-context';
+import type { DocumentHistory } from './document-history';
 import { measurePageImage, renderPageImage, type PageImage } from './page-image';
 import { createPageImageCache, type PageImageCache } from './page-image-cache';
 import { readPageText } from './page-text';
@@ -63,10 +64,20 @@ export function createDocumentSurface(
     debug?: (label: string, counters: Record<string, number>) => void;
     images?: PageImageCache;
     renderRegion?: (doc: PDFDocumentProxy, page: number, rect: PdfRect) => Promise<PageImage>;
+    /** Where finished threads are kept. Without it nothing is saved (tests). */
+    history?: DocumentHistory;
   } = {},
 ): Surface<DocumentContext> {
   const assemble = options.assemble ?? assembleContext;
   const renderRegion = options.renderRegion ?? renderRegionImage;
+  const history = options.history;
+
+  // A selection is "pending" while the UI is about it and no saved thread marks it yet. Once
+  // its thread is saved the mark of that thread takes over.
+  let active: DocumentContext | null = null;
+  const showPending = (): void =>
+    host.showPending?.(active && !history?.isSaved(active) ? active : null);
+  history?.onChange(showPending);
   const debug = options.debug ?? ((label, counters) => console.debug(label, counters));
   const images = options.images ?? createPageImageCache();
 
@@ -144,11 +155,17 @@ export function createDocumentSurface(
           }
         : request;
     },
-    historySourceId: () => undefined,
+    // The history is that of the open document.
+    historySourceId: () => host.current()?.docId,
+    ...(history ? { history } : {}),
+    canOpenHistory: () => host.current() !== null,
     inputGuard: false,
     readerButton: false,
     onViewChange: (listener) => host.onViewChange(listener),
-    onActiveContext: (ctx) => host.showPending?.(ctx),
+    onActiveContext(ctx) {
+      active = ctx;
+      showPending();
+    },
     onAnswer(ctx, usage: Usage | undefined) {
       // Counters only, never text: what the answer cost and how much context went with it.
       const context = sent.get(ctx);

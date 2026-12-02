@@ -53,6 +53,11 @@ export interface Surface<C extends SurfaceContext = ExtractedContext> {
    */
   history?: SurfaceHistory<C>;
   /**
+   * Whether the toolbar icon may open the history view right now. Absent means always, as on
+   * claude.ai. The reader says no while no document is open: there is nothing to list.
+   */
+  canOpenHistory?(): boolean;
+  /**
    * True when the page redirects keyboard input and the window-capture input guard must own
    * Enter and Escape (claude.ai). False: the popover handles both on its own elements.
    */

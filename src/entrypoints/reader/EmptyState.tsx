@@ -1,6 +1,6 @@
 import { t } from '../../lib/i18n';
 import type { DocRecord } from '../../lib/reader/db';
-import { relativeTime } from '../../lib/reader/relative-time';
+import { relativeTime } from '../../lib/relative-time';
 import { Close, FileIcon } from './icons';
 
 interface Props {

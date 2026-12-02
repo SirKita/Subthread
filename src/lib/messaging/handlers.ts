@@ -25,19 +25,23 @@ export async function openReader(): Promise<void> {
 
 /**
  * Toolbar icon. On a claude.ai tab the content script answers the message and shows the
- * history of that conversation. Anywhere else nothing answers (no content script, or a page
- * of ours with no listener), and the icon opens the PDF reader in a new tab instead.
+ * history of that conversation. On a reader tab the reader page answers it the same way with
+ * the history of the open document (a message to a tab reaches a page of ours in that tab; no
+ * permission is involved). Anywhere else nothing answers, and the icon opens the PDF reader
+ * in a new tab instead. A reader tab never gets a second reader, not even when its page is
+ * still loading and does not listen yet: the extension may see the URL of its own pages.
  */
-export async function handleActionClick(tab: { id?: number }): Promise<void> {
+export async function handleActionClick(tab: { id?: number; url?: string }): Promise<void> {
   if (tab.id == null) {
     await openReader();
     return;
   }
+  const onReader = tab.url?.startsWith(chrome.runtime.getURL(READER_PAGE)) ?? false;
   const message: OpenHistoryMessage = { type: 'open-history' };
   try {
     await chrome.tabs.sendMessage(tab.id, message);
   } catch {
-    await openReader();
+    if (!onReader) await openReader();
   }
 }
 

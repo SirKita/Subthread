@@ -1,6 +1,6 @@
-// "3h ago" for the recent files list. Same wording and message keys as the claude.ai history
-// list, whose own copy stays private to HistoryList.tsx.
-import { t } from '../i18n';
+// "3h ago": one wording for every list that says when something happened (the history lists on
+// claude.ai and in the reader, the reader's recent files).
+import { t } from './i18n';
 
 // Plural-safe: minutes and hours use unit abbreviations, one day is its own message, and the
 // days message only ever receives 2 or more.

@@ -210,6 +210,7 @@ export function Popover<C extends SurfaceContext>({
     setRequestNotice(null);
     setStatus('done');
     setView('thread');
+    surface.history?.reveal?.(saved);
   };
 
   useEffect(() => {

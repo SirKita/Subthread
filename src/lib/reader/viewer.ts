@@ -9,7 +9,7 @@ import {
   PDFViewer,
   SpreadMode,
 } from 'pdfjs-dist/web/pdf_viewer.mjs';
-import type { PageGeometry } from './marks';
+import { rectToBox, type PageGeometry } from './marks';
 import { PDF_IMAGE_RESOURCES } from './pdf';
 import type { PdfRect } from './selection';
 import {
@@ -62,6 +62,10 @@ const SETTLE_MS = 3_000;
 const SAME_POSITION_PT = 0.6;
 /** A scroll further than this from where a restore put the view was not caused by drawing. */
 const SETTLE_REACH_PX = 48;
+/** A mark this close to the edge of the view does not count as in view. */
+const REVEAL_MARGIN_PX = 24;
+/** How much of the page above a mark is shown when the view scrolls to it, in PDF points. */
+const REVEAL_ABOVE_PT = 90;
 
 const samePoint = (a: number | null, b: number | null): boolean =>
   a === null || b === null ? a === b : Math.abs(a - b) <= SAME_POSITION_PT;
@@ -365,6 +369,31 @@ export class ReaderViewer {
         round(Math.max(ax, bx)),
         round(Math.max(ay, by)),
       ];
+    });
+  }
+
+  /**
+   * Bring a rectangle of a page (PDF points) into view. Nothing moves when it is already on
+   * screen; otherwise the page scrolls so that it sits a little below the top of the view.
+   */
+  revealRect(page: number, rect: PdfRect): void {
+    if (!this.#doc) return;
+    const element = this.pageElement(page);
+    const geometry = this.pageGeometry(page);
+    if (element && geometry) {
+      const box = rectToBox(rect, geometry);
+      const pageBox = element.getBoundingClientRect();
+      const view = this.container.getBoundingClientRect();
+      const top = pageBox.top + element.clientTop + box.top * element.clientHeight;
+      const bottom = top + box.height * element.clientHeight;
+      if (top >= view.top + REVEAL_MARGIN_PX && bottom <= view.bottom - REVEAL_MARGIN_PX) return;
+    }
+    this.#acted();
+    this.#viewer.scrollPageIntoView({
+      pageNumber: Math.min(this.#doc.numPages, Math.max(1, Math.round(page))),
+      // Left unchanged, the rectangle's upper edge a little below the top, zoom unchanged.
+      destArray: [null, { name: 'XYZ' }, null, Math.max(rect[1], rect[3]) + REVEAL_ABOVE_PT, null],
+      allowNegativeOffset: true,
     });
   }
 

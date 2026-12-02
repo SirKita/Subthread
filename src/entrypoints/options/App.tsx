@@ -3,6 +3,7 @@ import { BRAND } from '../../lib/brand';
 import { clearAll, countAll } from '../../lib/history/store';
 import { t, uiLanguage, type MessageKey } from '../../lib/i18n';
 import { sendOpenReader, sendTestConnection } from '../../lib/messaging/protocol';
+import { clearAllDocThreads, countDocThreads } from '../../lib/reader/db';
 import {
   CONTEXT_LEVELS,
   contextLevelForTokens,
@@ -26,6 +27,13 @@ type TestState =
   | { phase: 'ok'; model: string; sample: string }
   | { phase: 'error'; kind: string; message: string };
 
+/** Saved side questions of both kinds: claude.ai threads and the PDF reader's. */
+async function countHistory(): Promise<number> {
+  // The reader's are in IndexedDB; a browser that refuses it still shows the others.
+  const [chat, reader] = await Promise.all([countAll(), countDocThreads().catch(() => 0)]);
+  return chat + reader;
+}
+
 export function App() {
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState(DEFAULT_SETTINGS.model);
@@ -46,11 +54,12 @@ export function App() {
       setWebSearch(s.webSearch);
       setReaderContext(normalizeReaderContext(s.readerContext));
     });
-    void countAll().then(setHistoryCount);
+    void countHistory().then(setHistoryCount);
   }, []);
 
   async function clearHistory() {
-    await clearAll();
+    // Both kinds of history: claude.ai threads and the reader's.
+    await Promise.all([clearAll(), clearAllDocThreads().catch(() => {})]);
     setHistoryCount(0);
     setConfirmClear(false);
   }

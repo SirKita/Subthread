@@ -510,5 +510,19 @@
   "readerSelectRegion": {
     "message": "Select region",
     "description": "Tooltip/accessible name of the PDF reader toolbar button that turns on a crosshair mode: the user then drags a rectangle on a page to ask about a figure, table or scanned text."
+  },
+
+  "readerHistoryPage": {
+    "message": "p. $1",
+    "description": "Short tag on a row of the history list in the PDF reader's popover: the page the saved side question is about. $1 is the page number. Keep very short."
+  },
+  "readerHistoryClear": {
+    "message": "Clear history for this document",
+    "description": "Button under the history list in the PDF reader's popover. Removes every saved side question about the open document."
+  },
+
+  "readerHistoryEmpty": {
+    "message": "No side questions about this document yet.",
+    "description": "Shown in the history view of the PDF reader's popover when the open document has no saved side questions."
   }
 }

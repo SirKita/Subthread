@@ -34,6 +34,7 @@ import { regionContext } from '../../lib/reader/region';
 import { RegionSelect } from '../../lib/reader/region-select';
 import type { DocumentContext } from '../../lib/reader/selection';
 import { nextTheme, resolveTheme } from '../../lib/reader/theme';
+import { createDocumentHistory } from '../../lib/reader/document-history';
 import { createDocumentSurface } from '../../lib/reader/document-surface';
 import { createViewSaver, normalizeView, type ViewSaver } from '../../lib/reader/view-state';
 import { ReaderViewer, type ViewerStatus } from '../../lib/reader/viewer';
@@ -165,25 +166,44 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     // What is drawn over the pages: for now the selection a question is being asked about.
     const marks = new MarksLayer(viewer);
 
+    // Saved side questions of the open document. Opening one from the list scrolls to it.
+    const history = createDocumentHistory({
+      reveal: (thread) => {
+        const rect = thread.ctx.rects[0];
+        if (rect) viewer.revealRect(thread.ctx.page, rect);
+      },
+    });
+
     // Side questions: a text selection on a page gets the shared toolbar and popover.
     const ui = mountUi(
-      createDocumentSurface({
-        container: containerRef.current!,
-        current: () => {
-          const doc = loadedRef.current?.doc;
-          const docId = docIdRef.current;
-          const name = docNameRef.current;
-          return doc && docId && name !== null ? { docId, name, doc } : null;
+      createDocumentSurface(
+        {
+          container: containerRef.current!,
+          current: () => {
+            const doc = loadedRef.current?.doc;
+            const docId = docIdRef.current;
+            const name = docNameRef.current;
+            return doc && docId && name !== null ? { docId, name, doc } : null;
+          },
+          toPdfRects: (page, rects) => viewer.toPdfRects(page, rects),
+          onViewChange: (listener) => viewer.onViewChange(listener),
+          showPending: (ctx) =>
+            marks.set(
+              ctx
+                ? [
+                    {
+                      id: 'pending',
+                      page: ctx.page,
+                      kind: ctx.kind,
+                      rects: ctx.rects,
+                      pending: true,
+                    },
+                  ]
+                : [],
+            ),
         },
-        toPdfRects: (page, rects) => viewer.toPdfRects(page, rects),
-        onViewChange: (listener) => viewer.onViewChange(listener),
-        showPending: (ctx) =>
-          marks.set(
-            ctx
-              ? [{ id: 'pending', page: ctx.page, kind: ctx.kind, rects: ctx.rects, pending: true }]
-              : [],
-          ),
-      }),
+        { history },
+      ),
       { theme: resolveTheme(theme, systemDark) },
     );
     uiRef.current = ui;

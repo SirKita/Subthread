@@ -16,6 +16,7 @@ import {
   type Mounted,
 } from '../../tests/ui-harness';
 import { listThreads } from '../lib/history/store';
+import type { SurfaceHistory, ThreadRecord } from '../lib/history/surface-history';
 import { App } from './App';
 import { createUiController } from './controller';
 import { Popover } from './Popover';
@@ -243,6 +244,127 @@ describe('shared UI on a second surface', () => {
     });
   });
 
+  describe('a surface with a history of its own (the reader)', () => {
+    const saved = (id: string, page: number): ThreadRecord<DocContext> => ({
+      id,
+      createdAt: 1000,
+      updatedAt: 2000,
+      mode: 'explain',
+      highlight: `passage on page ${page}`,
+      ctx: { highlight: `passage on page ${page}`, page, docId: 'doc-1' },
+      exchanges: [{ answer: `Answer about page ${page}.` }],
+    });
+    /** Threads in memory, with the three things the reader's history adds to a row. */
+    function readerHistory(threads: Array<ThreadRecord<DocContext>>) {
+      return {
+        sourceIdOf: (ctx: DocContext) => ctx.docId,
+        save: vi.fn<SurfaceHistory<DocContext>['save']>(async () => true),
+        list: vi.fn<SurfaceHistory<DocContext>['list']>(async () => threads),
+        remove: vi.fn(async () => {}),
+        clear: vi.fn(async () => {}),
+        rowLabel: (thread: ThreadRecord<DocContext>) => `p. ${thread.ctx.page}`,
+        clearLabel: 'Clear history for this document',
+        reveal: vi.fn(),
+      } satisfies SurfaceHistory<DocContext>;
+    }
+    const openHistory = async (surface: Surface<DocContext>) => {
+      const ui = await mountLight(
+        h(Popover<DocContext>, { surface, rect: null, initialView: 'history', onClose: () => {} }),
+      );
+      await vi.waitFor(() => {
+        if (!ui.query('.st-history-row')) throw new Error('history not listed yet');
+      });
+      return ui;
+    };
+
+    it('rows carry the tag of the history, and the clear button its wording', async () => {
+      const history = readerHistory([saved('a', 14), saved('b', 3)]);
+      const ui = await openHistory(documentSurface({ history, historySourceId: () => 'doc-1' }));
+      expect(history.list).toHaveBeenCalledExactlyOnceWith('doc-1');
+      const tags = [...ui.root.querySelectorAll('.st-history-tag')].map((tag) => tag.textContent);
+      expect(tags).toEqual(['p. 14', 'p. 3']);
+      const titles = [...ui.root.querySelectorAll('.st-history-highlight')].map(
+        (title) => title.textContent,
+      );
+      expect(titles).toEqual(['p. 14passage on page 14', 'p. 3passage on page 3']);
+      expect(ui.query('.st-history-footer button')!.textContent).toBe(
+        'Clear history for this document',
+      );
+    });
+
+    it('claude.ai rows have no tag and keep their clear wording', async () => {
+      const ui = await mountLight(
+        h(Popover, {
+          surface: fakeSurface(),
+          rect: null,
+          initialView: 'history',
+          onClose: () => {},
+        }),
+      );
+      expect(ui.query('.st-history-tag')).toBeNull();
+    });
+
+    it('opening a row shows the thread and asks the history to bring it into view', async () => {
+      const history = readerHistory([saved('a', 14)]);
+      const surface = documentSurface({ history, historySourceId: () => 'doc-1' });
+      const ui = await openHistory(surface);
+      await act(() => ui.query<HTMLButtonElement>('.st-history-row')!.click());
+      expect(ui.query('.st-answer')!.textContent).toBe('Answer about page 14.');
+      expect(history.reveal).toHaveBeenCalledExactlyOnceWith(saved('a', 14));
+      // Reopening saves nothing by itself.
+      expect(history.save).not.toHaveBeenCalled();
+    });
+
+    it('a follow-up on a reopened thread is built from the stored context and saved to it', async () => {
+      const history = readerHistory([saved('a', 14)]);
+      const surface = documentSurface({ history, historySourceId: () => 'doc-1' });
+      const ui = await openHistory(surface);
+      await act(() => ui.query<HTMLButtonElement>('.st-history-row')!.click());
+      const input = ui.query<HTMLInputElement>('.st-question')!;
+      input.value = 'And why?';
+      await pressKey(input, 'Enter');
+      const port = await stream.port();
+      await port.emit({ type: 'delta', text: 'Because.' });
+      await port.emit({ type: 'done' });
+
+      const [ctx, , question, , thread] = vi.mocked(surface.buildRequest).mock.calls[0]!;
+      expect(ctx).toEqual(saved('a', 14).ctx);
+      expect(question).toBe('And why?');
+      expect(thread).toEqual([{ answer: 'Answer about page 14.' }]);
+      await vi.waitFor(() => expect(history.save).toHaveBeenCalledTimes(1));
+      expect(history.save.mock.calls[0]![0]).toMatchObject({
+        id: 'a',
+        createdAt: 1000,
+        exchanges: [
+          { answer: 'Answer about page 14.' },
+          { question: 'And why?', answer: 'Because.' },
+        ],
+      });
+    });
+
+    it('the toolbar icon opens the history only while the surface allows it', async () => {
+      const add = vi.spyOn(chrome.runtime.onMessage, 'addListener');
+      let documentOpen = false;
+      const surface = documentSurface({
+        history: readerHistory([saved('a', 14)]),
+        historySourceId: () => (documentOpen ? 'doc-1' : undefined),
+        canOpenHistory: () => documentOpen,
+      });
+      const ui = await mountLight(h(App<DocContext>, { surface }));
+      const icon = add.mock.calls[0]![0] as (message: unknown) => void;
+
+      await act(() => icon({ type: 'open-history' }));
+      expect(ui.query('.st-popover')).toBeNull();
+
+      documentOpen = true;
+      await act(() => icon({ type: 'open-history' }));
+      expect(ui.query('.st-popover')).not.toBeNull();
+      await vi.waitFor(() => {
+        if (!ui.query('.st-history-row')) throw new Error('history not listed yet');
+      });
+    });
+  });
+
   describe('surface hooks', () => {
     /** Make the page report a selection and release the mouse, so App shows its toolbar. */
     async function showToolbar(ui: Mounted): Promise<void> {
@@ -368,6 +490,23 @@ describe('shared UI on a second surface', () => {
       await vi.waitFor(() =>
         expect(vi.mocked(surface.buildRequest).mock.calls[0]?.[0]).toBe(region),
       );
+    });
+
+    it('a mouse release that ends no selection leaves the toolbar the page asked for', async () => {
+      const controller = createUiController<DocContext>();
+      const surface = documentSurface({
+        adapter: { extract: vi.fn((): DocContext | null => null) },
+      });
+      const ui = await mountLight(h(App<DocContext>, { surface, controller }));
+      // The release of the click on the page's own "Select region" button...
+      await act(
+        () => void document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })),
+      );
+      // ...and, before the UI has looked at the selection, the region is already drawn.
+      await act(() => controller.send({ type: 'select', ctx: DOC_CTX, rect: RECT }));
+      await vi.waitFor(() => expect(surface.adapter.extract).toHaveBeenCalled());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(ui.query('.st-toolbar')).not.toBeNull();
     });
 
     it('a toolbar born from a text selection still goes when the selection collapses', async () => {
