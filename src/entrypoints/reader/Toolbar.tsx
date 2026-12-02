@@ -14,6 +14,7 @@ import {
   Layout,
   Minus,
   Moon,
+  OutlineIcon,
   Plus,
   Region,
   Search,
@@ -48,6 +49,8 @@ interface Props {
   onShowMarks: () => void;
   /** The find bar. The button is there when the page provides it (the reader always does). */
   find?: ToolbarToggle;
+  /** The outline sidebar, likewise. */
+  outline?: ToolbarToggle;
   onOpen: () => void;
   onSettings: () => void;
   /** A menu choice or page entry is finished: give the keyboard back to the document. */
@@ -81,8 +84,8 @@ const THEME_LABELS: Record<ReaderTheme, MessageKey> = {
 
 /**
  * The reader's own slim toolbar. Layout: document name on the left, page and zoom controls in
- * the middle, layout, theme, open and settings on the right. The left group has room before
- * the name for the outline button; search sits at the start of the right group.
+ * the middle, layout, theme, open and settings on the right. The outline button stands before
+ * the name; search sits at the start of the right group.
  */
 export function Toolbar(props: Props) {
   const { docName, status, theme } = props;
@@ -100,6 +103,16 @@ export function Toolbar(props: Props) {
       }}
     >
       <div class="rd-group rd-start">
+        {props.outline && (
+          <IconButton
+            label={t('readerOutline')}
+            disabled={none}
+            pressed={props.outline.on}
+            onClick={props.outline.onToggle}
+          >
+            <OutlineIcon />
+          </IconButton>
+        )}
         <span class="rd-name" title={docName ?? undefined} aria-label={t('readerDocumentName')}>
           {docName ?? ''}
         </span>

@@ -13,6 +13,7 @@ import {
   findChrome,
   fixtures,
   freshDir,
+  optionalSamples,
   projectDir,
   shots,
   sleep,
@@ -507,7 +508,10 @@ export async function run() {
           timeout: 120000,
         });
         const ms = Date.now() - started;
-        const log = await reader.evaluate(`(clearInterval(window.__findTimer), window.__find)`);
+        // One last look, so the final count is in the log whatever the timer caught.
+        const log = await reader.evaluate(
+          `(clearInterval(window.__findTimer), window.__find.push([null, document.querySelector('.rd-find-count').textContent]), window.__find)`,
+        );
         const progress = log.map((entry) => entry[0]).filter(Boolean);
         const pages = progress.map((text) => Number(/page (\d+) of 600/.exec(text)?.[1]));
         const counts = [...new Set(log.map((entry) => entry[1]).filter(Boolean))];
@@ -537,12 +541,219 @@ export async function run() {
           totals.length > 2 && totals.every((n, i) => i === 0 || n >= totals[i - 1]),
           'matches are counted as they arrive: ' + totals.slice(0, 6),
         );
-        expect(totals.at(-1) === expected, `in the end all ${expected} are counted`);
+        expect(
+          totals.at(-1) === expected,
+          `in the end all ${expected} are counted: ${totals.slice(-4)}`,
+        );
         expect(again.length === 0, 'a later search shows no progress: the text is already read');
         report.timings = { firstSearchMs: ms, secondSearchMs: secondMs, matches: expected };
         return { ms, secondMs, matches: expected, progressSamples: progress.length };
       },
     );
+
+    // ---------- the outline sidebar ----------
+    const outlinePdf = resolve(fixtures, 'outline.pdf');
+    const sidebar = () =>
+      reader.evaluate(`(() => {
+        const root = document.querySelector('.rd-outline');
+        if (!root) return null;
+        const b = root.getBoundingClientRect();
+        const stage = document.querySelector('.rd-stage').getBoundingClientRect();
+        const view = document.querySelector('.rd-viewer');
+        return {
+          title: root.querySelector('.rd-outline-title')?.textContent,
+          entries: [...root.querySelectorAll('.rd-outline-entry')].map((e) => e.textContent),
+          current: [...root.querySelectorAll('.rd-outline-row.rd-current .rd-outline-entry')].map((e) => e.textContent),
+          empty: root.querySelector('.rd-outline-empty')?.textContent ?? null,
+          position: getComputedStyle(root).position,
+          left: b.left,
+          width: b.width,
+          stageLeft: stage.left,
+          viewerWidth: view.clientWidth,
+          viewerBox: view.getBoundingClientRect().width,
+          fits: view.scrollWidth <= view.clientWidth,
+          pressed: [...document.querySelectorAll('.rd-toolbar button')].find((x) => x.title === 'Outline')?.getAttribute('aria-pressed'),
+          stored: localStorage.getItem('subthread.reader.outline'),
+        };
+      })()`);
+    const clickEntry = async (title, control = '.rd-outline-entry') => {
+      const at = await reader.evaluate(`(() => {
+        const row = [...document.querySelectorAll('.rd-outline-row')].find((r) => r.querySelector('.rd-outline-entry').textContent === ${JSON.stringify(title)});
+        const e = row?.querySelector(${JSON.stringify(control)});
+        if (!e) return null;
+        e.scrollIntoView({ block: 'nearest' });
+        const b = e.getBoundingClientRect();
+        return { x: b.left + Math.min(b.width / 2, 40), y: b.top + b.height / 2 };
+      })()`);
+      if (!at) throw new Error(`no outline entry "${title}" with ${control}`);
+      await reader.clickAt(at.x, at.y);
+    };
+    const pageIs = (n) =>
+      reader.waitFor(`document.querySelector('.rd-page-input')?.value === '${n}'`, {
+        label: 'page ' + n,
+        timeout: 8000,
+      });
+    const currentIs = (title) =>
+      reader.waitFor(
+        `document.querySelector('.rd-outline-row.rd-current .rd-outline-entry')?.textContent === ${JSON.stringify(title)}`,
+        { label: `"${title}" marked`, timeout: 8000 },
+      );
+
+    await check(
+      'outline: a tree from the document; a click goes there; the section being read is marked',
+      async () => {
+        await openByDrop(reader, outlinePdf);
+        await sleep(400);
+        const widthBefore =
+          (await viewer()) &&
+          (await reader.evaluate(`document.querySelector('.rd-viewer').clientWidth`));
+        expect((await sidebar()) === null, 'closed until it is asked for');
+        await clickTitle(reader, 'Outline');
+        await reader.waitFor(`document.querySelectorAll('.rd-outline-entry').length > 0`, {
+          label: 'outline entries',
+          timeout: 8000,
+        });
+        await currentIs('1 Introduction');
+        const open = await sidebar();
+        await reader.screenshot(resolve(shots, '63-outline.png'));
+        await clickEntry('3 Results');
+        await pageIs(6);
+        await currentIs('3 Results');
+        // A branch the document keeps closed: open it, then go to the entry inside.
+        await clickEntry('2.2 Analysis', 'button[title="Expand"]');
+        await reader.waitFor(
+          `[...document.querySelectorAll('.rd-outline-entry')].some((e) => e.textContent === '2.2.1 Models')`,
+          { label: 'branch open' },
+        );
+        const unmoved = (await viewer()).page;
+        await clickEntry('2.2.1 Models');
+        await pageIs(5);
+        await currentIs('2.2.1 Models');
+        const focus = await reader.evaluate(`document.activeElement?.className`);
+        // Reading on moves the mark: page 3 is "2.1 Sampling", page 7 still "3 Results".
+        await goToPage(reader, 3);
+        await currentIs('2.1 Sampling');
+        await goToPage(reader, 7);
+        await currentIs('3 Results');
+        const wide = await sidebar();
+        await goToPage(reader, 1);
+        await currentIs('1 Introduction');
+        expect(
+          JSON.stringify(open.entries) ===
+            '["1 Introduction","2 Methods","2.1 Sampling","2.2 Analysis","3 Results","Appendix (tables)"]',
+          'the entries, with the closed branch closed: ' + open.entries,
+        );
+        expect(open.title === 'Outline' && open.pressed === 'true', 'titled, button pressed');
+        expect(unmoved === '6', 'opening a branch does not move the document');
+        expect(focus === 'rd-viewer', 'after a click the keyboard is back in the document');
+        expect(
+          open.position === 'static' &&
+            Math.abs(open.width - 264) < 1 &&
+            Math.abs(open.stageLeft - 264) < 1 &&
+            open.viewerWidth < widthBefore - 200,
+          `on a wide window the sidebar takes its width from the pages: ${open.viewerWidth} of ${widthBefore}`,
+        );
+        expect(wide.fits, 'the page was fitted to the width that is left');
+        return { entries: open.entries.length, viewerWidth: [widthBefore, open.viewerWidth] };
+      },
+    );
+
+    await check('outline: a document without one says so', async () => {
+      await openByDrop(reader, textPdf);
+      await reader.waitFor(`!!document.querySelector('.rd-outline-empty')`, {
+        label: 'the empty outline',
+        timeout: 8000,
+      });
+      const state = await sidebar();
+      expect(
+        state.empty === 'This document has no outline.' && state.entries.length === 0,
+        'the sidebar says the document has none: ' + state.empty,
+      );
+      return { empty: state.empty };
+    });
+
+    await check(
+      'outline: open or closed is remembered; on a narrow window it lies over the page',
+      async () => {
+        const before = await sidebar();
+        await reader.reload();
+        await mounted(reader);
+        await reader.waitFor(`!!document.querySelector('.rd-recent')`, {
+          label: 'empty state',
+          timeout: 15000,
+        });
+        const withoutDocument = await sidebar();
+        await openByDrop(reader, outlinePdf);
+        await reader.waitFor(`document.querySelectorAll('.rd-outline-entry').length > 0`, {
+          label: 'outline back after the reload',
+          timeout: 8000,
+        });
+        const remembered = await sidebar();
+        await reader.send('Emulation.setDeviceMetricsOverride', {
+          width: 700,
+          height: 800,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await sleep(600);
+        const narrow = await sidebar();
+        await reader.screenshot(resolve(shots, '64-outline-narrow.png'));
+        await reader.send('Emulation.clearDeviceMetricsOverride', {});
+        await sleep(500);
+        await clickTitle(reader, 'Outline');
+        await reader.waitFor(`!document.querySelector('.rd-outline')`, { label: 'sidebar closed' });
+        const stored = await reader.evaluate(`localStorage.getItem('subthread.reader.outline')`);
+        expect(before.stored === 'open', 'the choice is stored: ' + before.stored);
+        expect(withoutDocument === null, 'no sidebar while no document is open');
+        expect(
+          remembered.entries.length === 6 && remembered.pressed === 'true',
+          'after a reload the sidebar is open again without a click',
+        );
+        expect(
+          narrow.position === 'absolute' &&
+            narrow.stageLeft === 0 &&
+            narrow.viewerBox === 700 &&
+            narrow.left === 0,
+          `at 700 pixels the sidebar overlays the page: ${JSON.stringify(narrow)}`,
+        );
+        expect(stored === 'closed', 'closing is remembered too');
+        return { narrow: { position: narrow.position, viewerWidth: narrow.viewerWidth } };
+      },
+    );
+
+    // A real outline: how long the list and the "section being read" mark take to appear.
+    const specPdf = resolve(optionalSamples, 'spec-756.pdf');
+    if (!existsSync(specPdf)) {
+      suite.skip(
+        'outline of a real 756-page document',
+        'tests/chrome/samples/spec-756.pdf missing',
+      );
+    } else {
+      await check('outline of a real 756-page document', async () => {
+        await openByDrop(reader, specPdf, { timeout: 120000 });
+        await sleep(1500);
+        const started = Date.now();
+        await clickTitle(reader, 'Outline');
+        await reader.waitFor(`document.querySelectorAll('.rd-outline-entry').length > 0`, {
+          label: 'outline entries',
+          timeout: 30000,
+        });
+        const listMs = Date.now() - started;
+        await reader.waitFor(`!!document.querySelector('.rd-outline-row.rd-current')`, {
+          label: 'the section being read is marked',
+          timeout: 60000,
+        });
+        const markMs = Date.now() - started;
+        const shown = await reader.evaluate(
+          `document.querySelectorAll('.rd-outline-entry').length`,
+        );
+        await clickTitle(reader, 'Outline');
+        expect(shown > 10, 'the outline is listed: ' + shown);
+        expect(markMs < 5000, `marking the current section is cheap: ${markMs} ms`);
+        report.outline = { listMs, markMs, entriesShown: shown };
+        return report.outline;
+      });
+    }
 
     void shown;
     void clickIn;

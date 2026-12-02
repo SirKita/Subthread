@@ -35,6 +35,12 @@ import {
   type FindStatus,
 } from '../../lib/reader/find-state';
 import { MarksLayer } from '../../lib/reader/marks-layer';
+import {
+  currentOutlineId,
+  readOutlineOpen,
+  writeOutlineOpen,
+  type OutlineNode,
+} from '../../lib/reader/outline';
 import { loadPdf, type LoadedPdf } from '../../lib/reader/pdf';
 import { regionContext } from '../../lib/reader/region';
 import { RegionSelect } from '../../lib/reader/region-select';
@@ -54,6 +60,7 @@ import { snapshotRect } from '../../ui/types';
 import { EmptyState } from './EmptyState';
 import { FindBar } from './FindBar';
 import { Close } from './icons';
+import { Outline } from './Outline';
 import { applyTheme, systemDarkQuery } from './theme-dom';
 import { Toolbar } from './Toolbar';
 
@@ -134,6 +141,15 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
   /** The same, for the handlers that are registered once. */
   const findRef = useRef(find);
   const [findStatus, setFindStatus] = useState<FindStatus>(IDLE_FIND);
+  /** The outline sidebar is wanted (remembered); it shows while a document is open. */
+  const [outlineOpen, setOutlineOpen] = useState(() => readOutlineOpen());
+  const outlineOpenRef = useRef(outlineOpen);
+  /** The outline of one document, and the page of each entry once those are known. */
+  const [outline, setOutline] = useState<{
+    docId: string;
+    nodes: OutlineNode[];
+    pages: Map<string, number> | null;
+  } | null>(null);
   /** "N scanned pages can't be searched", said once per document. */
   const [scannedNote, setScannedNote] = useState<number | null>(null);
   const scannedSaidRef = useRef(false);
@@ -489,6 +505,42 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     await refreshRecents();
   }
 
+  // ---- outline ----
+
+  // Read when the sidebar is first shown for a document, not before: most documents are read
+  // without it.
+  useEffect(() => {
+    if (!doc || !outlineOpen || outline?.docId === doc.docId) return;
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    const docId = doc.docId;
+    let stale = false;
+    void viewer
+      .outline()
+      .then(async (nodes) => {
+        if (stale) return;
+        setOutline({ docId, nodes, pages: null });
+        // Where each entry leads, so the section being read can be marked.
+        const pages = await viewer.outlinePages(nodes);
+        if (!stale) setOutline({ docId, nodes, pages });
+      })
+      .catch(() => {
+        if (!stale) setOutline({ docId, nodes: [], pages: null });
+      });
+    return () => {
+      stale = true;
+    };
+    // eslint note: the outline itself is what this effect loads; it must not rerun for it.
+  }, [doc?.docId, outlineOpen]);
+
+  /** The toolbar button or O: show or hide the sidebar, remembered for the next visit. */
+  function toggleOutline(): void {
+    const next = !outlineOpenRef.current;
+    outlineOpenRef.current = next;
+    setOutlineOpen(next);
+    writeOutlineOpen(next);
+  }
+
   // ---- find ----
 
   function updateFind(next: FindBarState): void {
@@ -667,6 +719,7 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     ? [...recents].sort((a, b) => Number(b.docId === pinnedId) - Number(a.docId === pinnedId))
     : recents;
   const showEmpty = !doc && !starting;
+  const shownOutline = doc && outline?.docId === doc.docId ? outline : null;
 
   return (
     <div class="rd-app">
@@ -686,79 +739,96 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
         showMarks={showMarks}
         onShowMarks={toggleMarks}
         find={{ on: find.open, onToggle: () => (findRef.current.open ? closeFind() : openFind()) }}
+        outline={{ on: outlineOpen, onToggle: toggleOutline }}
         onOpen={() => void chooseFile()}
         onSettings={sendOpenOptions}
         onDone={() => viewerRef.current?.focus()}
       />
 
-      <main class="rd-stage">
-        {/* pdf.js needs an absolutely positioned container with one child; both stay mounted. */}
-        <div class="rd-viewer" ref={containerRef} tabIndex={0}>
-          <div class="pdfViewer" />
-        </div>
-
-        {find.open && doc && (
-          <FindBar
-            query={find.query}
-            matchCase={find.matchCase}
-            status={findStatus}
-            scannedNote={scannedNote}
-            focusToken={find.focusToken}
-            onQuery={typeFind}
-            onStep={stepFind}
-            onMatchCase={toggleMatchCase}
-            onClose={closeFind}
+      <div class="rd-body">
+        {doc && outlineOpen && (
+          <Outline
+            nodes={shownOutline?.nodes ?? null}
+            currentId={
+              shownOutline?.pages && status
+                ? currentOutlineId(shownOutline.nodes, shownOutline.pages, status.page)
+                : null
+            }
+            onGo={(node) => {
+              void viewerRef.current?.goToOutline(node);
+              viewerRef.current?.focus();
+            }}
           />
         )}
+        <main class="rd-stage">
+          {/* pdf.js needs an absolutely positioned container with one child; both stay mounted. */}
+          <div class="rd-viewer" ref={containerRef} tabIndex={0}>
+            <div class="pdfViewer" />
+          </div>
 
-        {showEmpty && (
-          <EmptyState
-            recents={orderedRecents}
-            hasApiKey={hasApiKey}
-            onOpen={() => void chooseFile()}
-            onOpenRecent={(record) => void openRecent(record)}
-            onRemoveRecent={(docId) => void removeRecent(docId)}
-            onClearRecents={() => void clearRecents()}
-            onSettings={sendOpenOptions}
-          />
-        )}
+          {find.open && doc && (
+            <FindBar
+              query={find.query}
+              matchCase={find.matchCase}
+              status={findStatus}
+              scannedNote={scannedNote}
+              focusToken={find.focusToken}
+              onQuery={typeFind}
+              onStep={stepFind}
+              onMatchCase={toggleMatchCase}
+              onClose={closeFind}
+            />
+          )}
 
-        {failure && (
-          <div class="rd-error" role="alert">
-            <span class="rd-error-text">{t(ERROR_MESSAGES[failure.kind])}</span>
-            {failure.kind === 'missing' && failure.docId && (
+          {showEmpty && (
+            <EmptyState
+              recents={orderedRecents}
+              hasApiKey={hasApiKey}
+              onOpen={() => void chooseFile()}
+              onOpenRecent={(record) => void openRecent(record)}
+              onRemoveRecent={(docId) => void removeRecent(docId)}
+              onClearRecents={() => void clearRecents()}
+              onSettings={sendOpenOptions}
+            />
+          )}
+
+          {failure && (
+            <div class="rd-error" role="alert">
+              <span class="rd-error-text">{t(ERROR_MESSAGES[failure.kind])}</span>
+              {failure.kind === 'missing' && failure.docId && (
+                <button
+                  type="button"
+                  class="rd-secondary"
+                  onClick={() => void removeRecent(failure.docId!)}
+                >
+                  {t('readerRecentRemove')}
+                </button>
+              )}
               <button
                 type="button"
-                class="rd-secondary"
-                onClick={() => void removeRecent(failure.docId!)}
+                class="rd-button"
+                title={t('readerErrorDismiss')}
+                aria-label={t('readerErrorDismiss')}
+                onClick={() => setFailure(null)}
               >
-                {t('readerRecentRemove')}
+                <Close />
               </button>
-            )}
-            <button
-              type="button"
-              class="rd-button"
-              title={t('readerErrorDismiss')}
-              aria-label={t('readerErrorDismiss')}
-              onClick={() => setFailure(null)}
-            >
-              <Close />
-            </button>
-          </div>
-        )}
+            </div>
+          )}
 
-        {opening && (
-          <div class="rd-opening" role="status">
-            {t('readerOpening')}
-          </div>
-        )}
+          {opening && (
+            <div class="rd-opening" role="status">
+              {t('readerOpening')}
+            </div>
+          )}
 
-        {dragging && (
-          <div class="rd-drop-overlay" aria-hidden="true">
-            <span>{t('readerDropOverlay')}</span>
-          </div>
-        )}
-      </main>
+          {dragging && (
+            <div class="rd-drop-overlay" aria-hidden="true">
+              <span>{t('readerDropOverlay')}</span>
+            </div>
+          )}
+        </main>
+      </div>
 
       {/* Fallback for browsers without showOpenFilePicker. */}
       <input

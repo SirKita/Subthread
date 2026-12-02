@@ -5,6 +5,8 @@
 //   node scripts/fixtures.mjs                    rewrite tests/fixtures/*.pdf
 //   node scripts/fixtures.mjs --pages 600 <out>  write a large text PDF outside the repo
 //                                                (for the real-Chrome checks)
+//   ... --plant "41:some words" (repeatable)     with that line as the second line of text
+//                                                on that page: a rare term to search for
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -99,7 +101,8 @@ const pdfString = (text) => `(${text.replace(/[\\()]/g, (c) => `\\${c}`)})`;
  * pages: [{ size: [w, h], lines: string[], links?: [{ rect, page? , uri? }] }]
  *   or, for a page that is a picture with no text at all (a "scanned" page):
  *        [{ size: [w, h], scan: { width, height, gray: Buffer } }]
- * options: { title, userPassword? }
+ * options: { title, userPassword?, outline? }
+ *   outline: [{ title, page, closed?, children? }] (bookmarks; `closed` hides the children)
  */
 function buildPdf(pages, options) {
   const fileId = md5(Buffer.from(`subthread fixture: ${options.title}`));
@@ -122,6 +125,11 @@ function buildPdf(pages, options) {
     const scanNum = page.scan ? next++ : 0;
     return { pageNum, contentNum, linkNums, scanNum };
   });
+  // Bookmarks, numbered after everything else so a document without them keeps its bytes.
+  const OUTLINES = options.outline ? next++ : 0;
+  const number = (items) =>
+    items.map((item) => ({ ...item, num: next++, children: number(item.children ?? []) }));
+  const outline = number(options.outline ?? []);
   const objectCount = next - 1;
 
   const bodies = new Map();
@@ -132,7 +140,45 @@ function buildPdf(pages, options) {
   const set = (num, body) =>
     bodies.set(num, Buffer.isBuffer(body) ? body : Buffer.from(body, 'latin1'));
 
-  set(CATALOG, `<< /Type /Catalog /Pages ${PAGES} 0 R >>`);
+  set(
+    CATALOG,
+    OUTLINES
+      ? `<< /Type /Catalog /Pages ${PAGES} 0 R /Outlines ${OUTLINES} 0 R /PageMode /UseOutlines >>`
+      : `<< /Type /Catalog /Pages ${PAGES} 0 R >>`,
+  );
+  if (OUTLINES) {
+    /** Entries shown under an item when everything open is open (the PDF /Count). */
+    const visible = (items) =>
+      items.reduce((sum, item) => sum + 1 + (item.closed ? 0 : visible(item.children)), 0);
+    const writeLevel = (items, parent) => {
+      items.forEach((item, index) => {
+        const { pageNum } = layout[item.page - 1];
+        const top = pages[item.page - 1].size[1] - 60;
+        const parts = [
+          `/Title ${text(item.num, item.title)}`,
+          `/Parent ${parent} 0 R`,
+          `/Dest [${pageNum} 0 R /XYZ 72 ${top} null]`,
+        ];
+        if (index > 0) parts.push(`/Prev ${items[index - 1].num} 0 R`);
+        if (index < items.length - 1) parts.push(`/Next ${items[index + 1].num} 0 R`);
+        if (item.children.length > 0) {
+          const count = visible(item.children);
+          parts.push(
+            `/First ${item.children[0].num} 0 R`,
+            `/Last ${item.children.at(-1).num} 0 R`,
+            `/Count ${item.closed ? -count : count}`,
+          );
+          writeLevel(item.children, item.num);
+        }
+        set(item.num, `<< ${parts.join(' ')} >>`);
+      });
+    };
+    writeLevel(outline, OUTLINES);
+    set(
+      OUTLINES,
+      `<< /Type /Outlines /First ${outline[0].num} 0 R /Last ${outline.at(-1).num} 0 R /Count ${visible(outline)} >>`,
+    );
+  }
   set(
     PAGES,
     `<< /Type /Pages /Count ${pages.length} /Kids [${layout.map((l) => `${l.pageNum} 0 R`).join(' ')}] >>`,
@@ -295,6 +341,32 @@ function writeFixtures() {
   mixed[1] = { size: A4, scan: fakeScan(298, 421) };
   write('scanned.pdf', buildPdf(mixed, { title: 'Subthread scanned page fixture' }));
 
+  // Eight pages with bookmarks: three levels, one branch closed by the document itself.
+  write(
+    'outline.pdf',
+    buildPdf(textPages(8), {
+      title: 'Subthread outline fixture',
+      outline: [
+        { title: '1 Introduction', page: 1 },
+        {
+          title: '2 Methods',
+          page: 2,
+          children: [
+            { title: '2.1 Sampling', page: 3 },
+            {
+              title: '2.2 Analysis',
+              page: 4,
+              closed: true,
+              children: [{ title: '2.2.1 Models', page: 5 }],
+            },
+          ],
+        },
+        { title: '3 Results', page: 6 },
+        { title: 'Appendix (tables)', page: 8 },
+      ],
+    }),
+  );
+
   // One line of Japanese in a font that is not embedded, encoded with a predefined character
   // map: pdf.js has to load UniJIS-UCS2-H from its bundled cMaps to read it.
   write('cjk.pdf', buildCjkPdf());
@@ -350,7 +422,17 @@ if (args[0] === '--pages') {
     console.error('usage: node scripts/fixtures.mjs --pages <count> <out.pdf>');
     process.exit(1);
   }
-  const bytes = buildPdf(textPages(count), { title: `Subthread ${count} page fixture` });
+  const pages = textPages(count);
+  // --plant "<page>:<line>": that line replaces the second line of text on that page.
+  for (let i = 3; i < args.length; i += 2) {
+    const [, page, line] = /^(d+):(.+)$/.exec(args[i + 1] ?? '') ?? [];
+    if (args[i] !== '--plant' || !page || Number(page) > count) {
+      console.error('usage: ... --plant "<page>:<line of text>"');
+      process.exit(1);
+    }
+    pages[Number(page) - 1].lines[2] = line;
+  }
+  const bytes = buildPdf(pages, { title: `Subthread ${count} page fixture` });
   writeFileSync(out, bytes);
   console.log(`${out}  ${count} pages  ${bytes.length} bytes`);
 } else {

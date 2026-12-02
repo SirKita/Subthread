@@ -590,5 +590,22 @@
   "readerFindScannedOne": {
     "message": "1 scanned page can't be searched.",
     "description": "The same note as readerFindScanned when exactly one page is a picture without text."
+  },
+
+  "readerOutline": {
+    "message": "Outline",
+    "description": "Tooltip/accessible name of the PDF reader toolbar button that shows or hides the outline sidebar (the document's bookmarks, its table of contents), and the title of that sidebar."
+  },
+  "readerOutlineEmpty": {
+    "message": "This document has no outline.",
+    "description": "Shown in the PDF reader's outline sidebar when the open PDF carries no bookmarks."
+  },
+  "readerOutlineExpand": {
+    "message": "Expand",
+    "description": "Tooltip/accessible name of the small button in the outline sidebar that opens a closed branch of the outline tree."
+  },
+  "readerOutlineCollapse": {
+    "message": "Collapse",
+    "description": "Tooltip/accessible name of the small button in the outline sidebar that closes an open branch of the outline tree."
   }
 }

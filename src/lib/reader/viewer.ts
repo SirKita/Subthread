@@ -19,6 +19,13 @@ import {
   type FindStatus,
 } from './find-state';
 import { rectToBox, type PageGeometry } from './marks';
+import {
+  buildOutline,
+  resolveDestination,
+  resolveOutlinePages,
+  type OutlineNode,
+  type RawOutlineItem,
+} from './outline';
 import { MIN_TEXT_LAYER_CHARS } from './page-text';
 import { PDF_IMAGE_RESOURCES } from './pdf';
 import type { PdfRect } from './selection';
@@ -230,6 +237,20 @@ export class ReaderViewer {
     container.addEventListener('scroll', () => this.#viewChanged(), { passive: true, signal });
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const) {
       container.addEventListener(type, acted, { passive: true, signal });
+    }
+
+    // A preset zoom follows the room it has. pdf.js does not watch for that itself: the window
+    // may change, and the outline sidebar takes some of the width when it opens.
+    if (typeof ResizeObserver !== 'undefined') {
+      let width = container.clientWidth;
+      const resize = new ResizeObserver(() => {
+        if (container.clientWidth === width) return;
+        width = container.clientWidth;
+        // Not inside the observer's own callback: the refit changes the layout it watches.
+        setTimeout(() => this.#refit(), 0);
+      });
+      resize.observe(container);
+      signal.addEventListener('abort', () => resize.disconnect());
     }
   }
 
@@ -480,6 +501,40 @@ export class ReaderViewer {
     });
   }
 
+  // ---- outline ----
+
+  /** The document's outline as the sidebar shows it; empty when it has none. */
+  async outline(): Promise<OutlineNode[]> {
+    const doc = this.#doc;
+    if (!doc) return [];
+    return buildOutline((await doc.getOutline()) as RawOutlineItem[] | null);
+  }
+
+  /** The page each entry of the outline leads to, by node id (see outline.ts). */
+  outlinePages(nodes: OutlineNode[]): Promise<Map<string, number>> {
+    const doc = this.#doc;
+    if (!doc) return Promise.resolve(new Map());
+    return resolveOutlinePages(doc, nodes, doc.numPages);
+  }
+
+  /**
+   * Go where an entry of the outline leads, at the zoom the reader has. Not through pdf.js's
+   * link service: that one also moves the keyboard focus to the page's text layer once it is
+   * drawn, which scrolls back to it if the reader has moved on meanwhile.
+   */
+  async goToOutline(node: OutlineNode): Promise<void> {
+    const doc = this.#doc;
+    if (!doc || node.dest === null) return;
+    const target = await resolveDestination(doc, node.dest, doc.numPages);
+    if (!target || doc !== this.#doc) return;
+    this.#acted();
+    this.#viewer.scrollPageIntoView({
+      pageNumber: target.page,
+      destArray: target.explicit,
+      ignoreDestinationZoom: true,
+    });
+  }
+
   // ---- find ----
 
   /** Subscribe to the state of the search. Returns an unsubscribe function. */
@@ -668,6 +723,13 @@ export class ReaderViewer {
       origin,
       drawingDelay: ZOOM_REDRAW_DELAY_MS,
     });
+  }
+
+  /** The container changed its width: a preset zoom is worked out again, the place kept. */
+  #refit(): void {
+    if (!this.#doc || this.#pendingView) return;
+    const value = this.#viewer.currentScaleValue;
+    if (isZoomPreset(value)) this.#viewer.currentScaleValue = value;
   }
 
   setSpread(spread: Spread): void {

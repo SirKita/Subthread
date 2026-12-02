@@ -8,6 +8,14 @@ import { getDocument, version } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { describe, expect, it } from 'vitest';
 import { docIdFor } from './doc-id';
 import { classifyPdfError } from './errors';
+import {
+  buildOutline,
+  currentOutlineId,
+  flattenOutline,
+  initiallyCollapsed,
+  resolveOutlinePages,
+  type RawOutlineItem,
+} from './outline';
 
 const fixture = (name: string): Uint8Array<ArrayBuffer> =>
   new Uint8Array(
@@ -102,5 +110,42 @@ describe('document identity of the fixtures', () => {
     );
     expect(new Set(ids).size).toBe(3);
     expect(await docIdFor(fixture('text.pdf'))).toBe(ids[0]);
+  });
+});
+
+describe('outline.pdf: bookmarks through pdf.js into the reader tree', () => {
+  it('has three levels, one branch closed, and every entry leads to its page', async () => {
+    const task = getDocument({ data: fixture('outline.pdf'), verbosity: 0 });
+    try {
+      const doc = await task.promise;
+      const nodes = buildOutline((await doc.getOutline()) as RawOutlineItem[] | null);
+      const pages = await resolveOutlinePages(doc, nodes, doc.numPages);
+      expect(doc.numPages).toBe(8);
+      expect(
+        flattenOutline(nodes).map((node) => [node.id, node.title, pages.get(node.id)]),
+      ).toEqual([
+        ['0', '1 Introduction', 1],
+        ['1', '2 Methods', 2],
+        ['1.0', '2.1 Sampling', 3],
+        ['1.1', '2.2 Analysis', 4],
+        ['1.1.0', '2.2.1 Models', 5],
+        ['2', '3 Results', 6],
+        ['3', 'Appendix (tables)', 8],
+      ]);
+      expect([...initiallyCollapsed(nodes)]).toEqual(['1.1']);
+      expect(currentOutlineId(nodes, pages, 7)).toBe('2');
+    } finally {
+      await task.destroy();
+    }
+  });
+
+  it('a document without bookmarks has an empty outline', async () => {
+    const task = getDocument({ data: fixture('text.pdf'), verbosity: 0 });
+    try {
+      const doc = await task.promise;
+      expect(buildOutline((await doc.getOutline()) as RawOutlineItem[] | null)).toEqual([]);
+    } finally {
+      await task.destroy();
+    }
   });
 });

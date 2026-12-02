@@ -139,3 +139,17 @@ export const Search = () => (
     <path d="m10.2 10.2 3.3 3.3" />
   </Icon>
 );
+
+export const CaretRight = () => (
+  <Icon>
+    <path d="M6.5 5 9.5 8l-3 3" />
+  </Icon>
+);
+
+/** A panel on the left with lines in it: the outline sidebar. */
+export const OutlineIcon = () => (
+  <Icon>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+    <path d="M6.5 2.5v11M8.75 6h3M8.75 8.5h3" />
+  </Icon>
+);
