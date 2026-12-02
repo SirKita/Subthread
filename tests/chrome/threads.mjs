@@ -633,6 +633,71 @@ export async function run() {
     );
 
     await check(
+      'a History row scrolls to its mark and opens the thread there, as a click on the mark does',
+      async () => {
+        await tidy();
+        await goToPage(reader, 1);
+        await sleep(500);
+        const before = await viewer();
+        await clickIcon(reader);
+        await waitRows(2);
+        const requests = calls.length;
+        await clickRow('Region, page 2');
+        await reader.waitFor(`${SHADOW}.querySelectorAll('.st-answer').length === 3`, {
+          label: 'the saved thread is shown',
+          timeout: 5000,
+        });
+        await sleep(600);
+        const after = await viewer();
+        const popover = await uiRect('.st-popover');
+        const pin = (await marksOn(2)).pins.find((p) => p.id === regionThread.id);
+        const size = await reader.evaluate(`({ w: innerWidth, h: innerHeight })`);
+        await reader.screenshot(resolve(shots, '54-threads-history-anchor.png'));
+        const below = popover.y - pin.bottom;
+        const above = pin.y - popover.bottom;
+        expect(
+          before.page === '1' && after.page === '2',
+          `the view scrolled to the mark on page 2: ${before.scrollTop} then ${after.scrollTop}`,
+        );
+        expect(pin.y > 0 && pin.bottom < size.h, 'the marker is on screen: ' + JSON.stringify(pin));
+        expect(
+          ((below >= 0 && below < 24) || (above >= 0 && above < 24)) &&
+            pin.x >= popover.x - 1 &&
+            pin.x <= popover.right,
+          `the popover is anchored at the marker: ${JSON.stringify(popover)} for ${JSON.stringify(pin)}`,
+        );
+        expect(calls.length === requests, 'opening it sent nothing');
+
+        // With marks hidden there is no marker: the popover goes to the passage itself.
+        await tidy();
+        await goToPage(reader, 1);
+        await sleep(400);
+        await menuChoose('Page layout', 'Show marks');
+        await clickIcon(reader);
+        await waitRows(2);
+        await clickRow('Region, page 2');
+        await reader.waitFor(`${SHADOW}.querySelectorAll('.st-answer').length === 3`, {
+          label: 'the saved thread again',
+          timeout: 5000,
+        });
+        await sleep(600);
+        const hidden = await marksOn(2);
+        const atPassage = await uiRect('.st-popover');
+        const region = hidden.outlines.find((o) => o.id === regionThread.id);
+        await tidy();
+        await menuChoose('Page layout', 'Show marks');
+        const shownAgain = await marksOn(2);
+        expect(hidden.pins.length === 0, 'no markers while marks are hidden');
+        expect(
+          near(atPassage.x, region?.x ?? hidden.page.x + 72 * (hidden.page.w / 595), 30),
+          `the popover starts at the left edge of the region: ${atPassage.x}`,
+        );
+        expect(shownAgain.pins.length === 1, 'marks are shown again for the checks that follow');
+        return { popover: { x: popover.x, y: popover.y }, pin: { x: pin.x, y: pin.y } };
+      },
+    );
+
+    await check(
       'Show marks: off hides the saved marks, not the selection being asked about; remembered',
       async () => {
         await tidy();

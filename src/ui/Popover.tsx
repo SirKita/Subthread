@@ -217,14 +217,15 @@ export function Popover<C extends SurfaceContext>({
     threadIdRef.current = saved.id;
     createdAtRef.current = saved.createdAt;
     streamedRef.current = false;
-    setAnchor(null); // the original selection is gone — use the edge fallback
+    // The original selection is gone. A surface that shows where the thread belongs (the
+    // reader scrolls to its mark) says where that is; otherwise the edge fallback.
+    setAnchor(surface.history?.reveal?.(saved) ?? null);
     setDragPos(null); // new position context: forget any drag
     setError(null);
     setSaveFailed(false);
     setRequestNotice(null);
     setStatus('done');
     setView('thread');
-    surface.history?.reveal?.(saved);
   };
 
   useEffect(() => {

@@ -3,6 +3,7 @@
 // document plus the exchanges; the context is rebuilt from that when a thread is reopened.
 import type { SurfaceHistory, ThreadRecord } from '../history/surface-history';
 import { t } from '../i18n';
+import type { AnchorRect } from '../../ui/types';
 import {
   clearDocThreads,
   deleteDocThread,
@@ -64,7 +65,7 @@ export interface DocumentHistory extends SurfaceHistory<DocumentContext> {
 }
 
 export function createDocumentHistory(
-  options: { reveal?: (thread: DocumentThread) => void } = {},
+  options: { reveal?: (thread: DocumentThread) => AnchorRect | void } = {},
 ): DocumentHistory {
   const listeners = new Set<(docId: string) => void>();
   const changed = (docId: string): void => listeners.forEach((listener) => listener(docId));

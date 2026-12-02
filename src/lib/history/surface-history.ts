@@ -2,6 +2,7 @@
 // surface's context type, so the popover never learns how a surface files its threads.
 import type { Mode } from '../api/prompts';
 import type { SideExchange } from '../context/budget';
+import type { AnchorRect } from '../../ui/types';
 
 /** A side thread as the popover hands it over to be saved, and gets it back to be reopened. */
 export interface ThreadRecord<C> {
@@ -32,7 +33,9 @@ export interface SurfaceHistory<C> {
   emptyLabel?: string;
   /**
    * Called when a saved thread is opened from the list: bring what it is about into view (the
-   * reader scrolls to its mark).
+   * reader scrolls to its mark). It may answer with where that now is on screen: the popover
+   * then opens the thread anchored there, as it would after a click on the mark itself.
+   * Without an answer the popover goes to the edge of the window.
    */
-  reveal?(thread: ThreadRecord<C>): void;
+  reveal?(thread: ThreadRecord<C>): AnchorRect | void;
 }

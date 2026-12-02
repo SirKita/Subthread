@@ -258,3 +258,32 @@ describe('MarksLayer: margin markers', () => {
     layer.destroy();
   });
 });
+
+describe('MarksLayer: where a marker is', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('gives the place of the marker of a saved thread, on whichever page it is', () => {
+    const viewer = fakeViewer([1, 2]);
+    const layer = new MarksLayer(viewer.host);
+    layer.set([textMark('a', 1), regionMark('b', 2)]);
+    const pin = pinsOf(viewer.element(2))[0]!;
+    const box = { left: 560, top: 310, right: 574, bottom: 324, width: 14, height: 14 };
+    pin.getBoundingClientRect = () => box as DOMRect;
+    expect(layer.pinRect('b')).toBe(box);
+    expect(layer.pinRect('a')).not.toBeNull();
+    layer.destroy();
+  });
+
+  it('has none for a thread without a marker: unknown, still pending, or marks not shown', () => {
+    const viewer = fakeViewer([1]);
+    const layer = new MarksLayer(viewer.host);
+    layer.set([textMark('a', 1), { ...textMark('p', 1, 400), pending: true }]);
+    expect(layer.pinRect('nobody')).toBeNull();
+    expect(layer.pinRect('p')).toBeNull();
+    layer.set([]);
+    expect(layer.pinRect('a')).toBeNull();
+    layer.destroy();
+  });
+});

@@ -260,7 +260,12 @@ export function App({ initialTheme }: { initialTheme: ReaderTheme }) {
     const history = createDocumentHistory({
       reveal: (thread) => {
         const rect = thread.ctx.rects[0];
-        if (rect) viewer.revealRect(thread.ctx.page, rect);
+        if (!rect) return;
+        viewer.revealRect(thread.ctx.page, rect);
+        // The popover opens at the thread's marker, as after a click on it; while marks are
+        // hidden there is none, and the passage itself is where it goes.
+        const at = marks.pinRect(thread.id) ?? viewer.rectOnScreen(thread.ctx.page, rect);
+        return at ? snapshotRect(at) : undefined;
       },
     });
 

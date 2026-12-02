@@ -184,3 +184,21 @@ describe('createDocumentHistory', () => {
     expect(history.isSaved(broken.ctx)).toBe(false);
   });
 });
+
+describe('createDocumentHistory: where an opened thread is', () => {
+  it('hands back what the reader answers, for the popover to stand there', () => {
+    const place = { top: 200, bottom: 214, left: 300, right: 314, width: 14, height: 14 };
+    const history = createDocumentHistory({ reveal: () => place });
+    const opened: DocumentThread = {
+      id: 't1',
+      createdAt: 1,
+      updatedAt: 2,
+      mode: 'explain',
+      highlight: 'a passage',
+      ctx: { kind: 'text', highlight: 'a passage', page: 3, rects: [[1, 2, 3, 4]], docId: 'd' },
+      exchanges: [{ answer: 'An answer.' }],
+    };
+    expect(history.reveal!(opened)).toBe(place);
+    expect(createDocumentHistory({ reveal: () => {} }).reveal!(opened)).toBeUndefined();
+  });
+});

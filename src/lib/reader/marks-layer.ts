@@ -77,6 +77,16 @@ export class MarksLayer {
     for (const page of new Set([...before, ...this.#marks.keys()])) this.#draw(page);
   }
 
+  /** Where the margin marker of a saved thread is on screen; null while it has none. */
+  pinRect(id: string): DOMRect | null {
+    for (const overlay of this.#overlays.values()) {
+      for (const pin of overlay.querySelectorAll<HTMLElement>(`.${PIN_CLASS}`)) {
+        if (pin.dataset.mark === id) return pin.getBoundingClientRect();
+      }
+    }
+    return null;
+  }
+
   destroy(): void {
     this.#stop();
     this.#observer.disconnect();

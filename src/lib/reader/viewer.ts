@@ -476,6 +476,21 @@ export class ReaderViewer {
     });
   }
 
+  /** Where a rectangle of a page (PDF points) is on screen right now; null without the page. */
+  rectOnScreen(page: number, rect: PdfRect): DOMRect | null {
+    const element = this.pageElement(page);
+    const geometry = this.pageGeometry(page);
+    if (!element || !geometry) return null;
+    const box = rectToBox(rect, geometry);
+    const pageBox = element.getBoundingClientRect();
+    return new DOMRect(
+      pageBox.left + element.clientLeft + box.left * element.clientWidth,
+      pageBox.top + element.clientTop + box.top * element.clientHeight,
+      box.width * element.clientWidth,
+      box.height * element.clientHeight,
+    );
+  }
+
   /**
    * Bring a rectangle of a page (PDF points) into view. Nothing moves when it is already on
    * screen; otherwise the page scrolls so that it sits a little below the top of the view.
