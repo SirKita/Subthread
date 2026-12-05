@@ -436,6 +436,101 @@ export async function run() {
       },
     );
 
+    // ---------- what is left of a document that leaves the recent files ----------
+    await check(
+      'removing a recent file empties its cached page text; its side question stays; the file is read anew',
+      async () => {
+        await tidy();
+        const textPdf = resolve(projectDir, 'tests/fixtures/text.pdf');
+        /** What the reader's database holds of one document, read from `page`. */
+        const held = (page, docId) =>
+          page.evaluate(
+            `new Promise((resolve, reject) => { const id = ${JSON.stringify(docId)}; const open = indexedDB.open('subthread-reader'); open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; const tx = db.transaction(['documents', 'pageText', 'threads']); const record = tx.objectStore('documents').get(id); const text = tx.objectStore('pageText').getAll(); const threads = tx.objectStore('threads').getAll(); tx.oncomplete = () => { db.close(); const rows = text.result.filter((r) => r.docId === id); resolve({ record: !!record.result, pages: rows.length, chars: rows.reduce((sum, r) => sum + r.text.length, 0), threads: threads.result.filter((t) => t.docId === id).length, otherPages: text.result.length - rows.length }); }; }; })`,
+          );
+        const waitPages = async (page, docId, count) => {
+          let now = await held(page, docId);
+          for (let i = 0; i < 100 && now.pages !== count; i++) {
+            await sleep(100);
+            now = await held(page, docId);
+          }
+          expect(now.pages === count, `${count} pages of text in the cache: ${now.pages}`);
+          return now;
+        };
+
+        await openByDrop(reader, textPdf);
+        const docId = await reader.evaluate(`location.hash.replace('#doc=', '')`);
+        // "Whole document" is on: the three pages are read in the background.
+        const cached = await waitPages(reader, docId, 3);
+        await explain(1);
+        await tidy();
+        const before = await held(reader, docId);
+
+        // The recent files are on the empty state, so a second tab shows them.
+        const second = await chrome.openPage('reader.html');
+        try {
+          await mounted(second);
+          const recent = `[...document.querySelectorAll('.rd-recent')].find((li) => li.querySelector('.rd-recent-name')?.textContent === 'text.pdf')`;
+          await second.waitFor(`!!${recent}`, {
+            label: 'text.pdf among the recent files',
+            timeout: 10000,
+          });
+          const remove = await second.evaluate(
+            `(() => { const button = ${recent}.querySelector('.rd-recent-remove'); const b = button.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, title: button.title }; })()`,
+          );
+          await second.clickAt(remove.x, remove.y);
+          await second.waitFor(`!${recent}`, {
+            label: 'text.pdf gone from the recent files',
+            timeout: 5000,
+          });
+          const removed = await held(second, docId);
+
+          // The first tab still shows the document. A question there reads its pages again
+          // and must not put their text back.
+          await reader.front();
+          const requests = calls.length;
+          const asked = await explain(3);
+          await tidy();
+          const stillOpen = await held(reader, docId);
+          const sentPages = pageTags(firstMessage(asked.body).text);
+
+          // The same file, opened again, is a new file to the cache.
+          await second.front();
+          await openByDrop(second, textPdf);
+          const again = await waitPages(second, docId, 3);
+
+          expect(cached.chars > 1000, 'the background reading cached the text: ' + cached.chars);
+          expect(before.record && before.threads === 1, 'a record and one side question');
+          expect(remove.title === 'Remove from recent files', 'the control: ' + remove.title);
+          expect(!removed.record, 'the document record is gone');
+          expect(
+            removed.pages === 0 && removed.chars === 0,
+            'every page of its cached text went with it: ' + removed.pages,
+          );
+          expect(removed.threads === 1, 'its side question stays: ' + removed.threads);
+          expect(
+            removed.otherPages === before.otherPages && removed.otherPages >= 600,
+            'the text of the other document is untouched: ' + removed.otherPages,
+          );
+          expect(
+            calls.length === requests + 1 && sentPages.join() === '1,2,3',
+            'the tab that still shows it can ask, with the pages read again: ' + sentPages,
+          );
+          expect(
+            stillOpen.pages === 0 && !stillOpen.record,
+            'and puts no text back: ' + stillOpen.pages,
+          );
+          expect(stillOpen.threads === 2, 'that question is saved too: ' + stillOpen.threads);
+          expect(
+            again.record && again.pages === 3 && again.chars === cached.chars,
+            'opened again, the text is read anew: ' + again.pages,
+          );
+          return { cached, removed, stillOpen, again };
+        } finally {
+          await second.close().catch(() => {});
+        }
+      },
+    );
+
     // ---------- a real document ----------
     const specPdf = resolve(optionalSamples, 'spec-756.pdf');
     if (!existsSync(specPdf)) {
