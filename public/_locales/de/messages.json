@@ -1,7 +1,7 @@
 {
   "appName": { "message": "Subthread" },
   "appDescription": {
-    "message": "Öffne zu jeder markierten Stelle auf claude.ai einen schnellen Subthread – stell eine Nebenfrage, ohne die Unterhaltung zu unterbrechen."
+    "message": "Markiere eine Stelle in einer claude.ai-Unterhaltung oder einem PDF und stell eine kurze Nebenfrage, ohne den Faden zu verlieren."
   },
 
   "toolbarExplain": { "message": "Erklären" },

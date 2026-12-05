@@ -7,5 +7,5 @@
 export const BRAND = {
   name: 'Subthread',
   shortDescription:
-    'Open a quick subthread about any highlighted phrase on claude.ai — ask a side question without derailing the conversation.',
+    'Highlight any phrase in a claude.ai conversation or a PDF and ask a quick side question about it, without losing your place.',
 } as const;

@@ -4,8 +4,8 @@
     "description": "Extension name, shown in the browser toolbar and store. Product name: never translate. Must equal BRAND.name in src/lib/brand.ts."
   },
   "appDescription": {
-    "message": "Open a quick subthread about any highlighted phrase on claude.ai — ask a side question without derailing the conversation.",
-    "description": "One-sentence store/manifest description. Must equal BRAND.shortDescription in src/lib/brand.ts."
+    "message": "Highlight any phrase in a claude.ai conversation or a PDF and ask a quick side question about it, without losing your place.",
+    "description": "One-sentence store/manifest description. Must equal BRAND.shortDescription in src/lib/brand.ts. At most 132 characters, the Chrome Web Store limit."
   },
 
   "toolbarExplain": {

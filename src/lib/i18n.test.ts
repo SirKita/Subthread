@@ -87,6 +87,15 @@ describe('_locales/*/messages.json', () => {
     expect(en.appDescription!.message).toBe(BRAND.shortDescription);
   });
 
+  it('appDescription fits the 132 characters of the Chrome Web Store in every locale', () => {
+    // A locale without the key shows the English one (default_locale), so that is what counts.
+    for (const [locale, messages] of Object.entries(locales)) {
+      const description = (messages.appDescription ?? en.appDescription!).message;
+      expect(description.length, locale).toBeGreaterThan(0);
+      expect(description.length, `${locale}: ${description}`).toBeLessThanOrEqual(132);
+    }
+  });
+
   it('every t() key used in src/ exists in en', () => {
     const used = new Set<string>();
     for (const file of sourceFiles(SRC_DIR)) {
