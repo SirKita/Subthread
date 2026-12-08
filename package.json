@@ -16,7 +16,8 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "check:chrome": "wxt build && node tests/chrome/run.mjs",
     "icons": "node scripts/icons.mjs",
-    "fixtures": "node scripts/fixtures.mjs"
+    "fixtures": "node scripts/fixtures.mjs",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {
     "pdfjs-dist": "6.5.438",
