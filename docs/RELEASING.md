@@ -41,6 +41,7 @@ cat manifest.json
 find . -type f | wc -l
 find . -iname '*.map'; grep -rl sourceMappingURL .
 find . -iname '*.pdf' -o -iname '*.md' -o -iname '*.mjs' -o -iname '*.ts' -o -iname '*.tsx'
+find . -type f | grep -iE 'fixture|/tests?/|/docs?/|/scripts?/|readme'
 grep -rhoE 'sk-ant-[A-Za-z0-9._-]*' . | sort | uniq -c
 find . -iname '*licen*' | sort
 ```
@@ -53,7 +54,9 @@ find . -iname '*licen*' | sort
 - [ ] No source maps: no `.map` file and no `sourceMappingURL`.
 - [ ] No test fixtures, docs or scripts: the top level holds only `_locales`, `assets`,
       `chunks`, `content-scripts`, `icon`, `pdfjs`, `background.js`, `manifest.json`,
-      `options.html` and `reader.html`, and there is no `.pdf`, `.md`, `.mjs` or TypeScript file.
+      `options.html` and `reader.html`. There is no `.pdf`, `.md` or TypeScript file, and the
+      only `.mjs` files are pdf.js's own worker and renderer in `assets/`
+      (`pdf.worker.min-*.mjs`, `pdf.renderer.min-*.mjs`). The second `find` prints nothing.
 - [ ] No API key. The only `sk-ant-` strings are `sk-ant-...`, the placeholder of the key field
       in Settings (once per locale catalog and once per bundle that carries the English
       fallback). Anything longer after `sk-ant-` is a key: stop and find out how it got there.
