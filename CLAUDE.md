@@ -16,6 +16,7 @@ Explain/Ask toolbar and popover, with pages around the highlight as context. Sin
 can be drawn on a page, threads are saved per document and marked on the pages. Since 1.5.0 the
 reader has search, an outline sidebar and keyboard shortcuts, and a "Whole document" question
 about a document too large to send whole also carries related pages from elsewhere in it.
+2.0.0 is the first store release with the reader (the store had 1.1.0).
 
 ## Hard constraints (never change these)
 
@@ -44,9 +45,11 @@ about a document too large to send whole also carries related pages from elsewhe
 - `src/lib/reader/` — everything behind the reader page: pdf.js, IndexedDB, context, marks.
 - `src/ui/` — the shared toolbar and popover, mounted by both surfaces through a `Surface`.
 - `tests/` — Vitest setup and fakes; `tests/chrome/` — real-Chrome suites (`pnpm check:chrome`).
-- `scripts/` — `icons.mjs` (PNG icons), `fixtures.mjs` (the PDFs in `tests/fixtures/`).
+- `scripts/` — `icons.mjs` (PNG icons), `fixtures.mjs` (the PDFs in `tests/fixtures/`),
+  `screenshots.mjs` (store screenshots from `docs/store/raw/`, gitignored).
 - `docs/architecture/` — files and decisions per area (next section). `docs/dom-docs/` —
   claude.ai DOM dumps. `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs.
+  `docs/RELEASING.md` — the release checklist.
 
 ## Architecture files
 
@@ -77,8 +80,11 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
   may lag behind it (missing keys fall back to English; the reader is English only) but must not
   carry a key English lacks; `i18n.test.ts` checks that and placeholders. Prompts in `prompts.ts`
   and `document-prompts.ts` are not UI strings and stay English.
-- Git tags `phase-0` … `phase-9` mark accepted states. A tag may be moved only for a hotfix to
+- Git tags `phase-0` … `phase-10` mark accepted states. A tag may be moved only for a hotfix to
   that same phase before the next phase starts; after that it is frozen.
+- A store release follows `docs/RELEASING.md` step by step and its commit also gets a
+  `v<version>` tag. `docs/PRIVACY.md` must stay true of the code: a change to what is sent,
+  read or stored updates it in the same phase.
 - `pnpm check:chrome` must pass before tagging a phase that touches the reader or the shared UI.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
   exported signatures; test results; deviations from the brief and why; unsure/guessed (be
@@ -97,9 +103,10 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
 - storage.local is readable by content scripts; key isolation is by code path. Hardening: route
   history through the background and set the access level to trusted contexts.
 - Reader: password-protected PDFs; touch pinch; region select is mouse only; threads are capped
-  per document (500), not across documents. `docs/PRIVACY.md` and `docs/STORE_LISTING.md` do not
-  cover the reader yet, including that page text and page images go to the API with a question
-  (1.5.0 is not for the store).
+  per document (500), not across documents.
 - Reader, from Phase 9: search has no whole-word or accent-sensitive option; the outline tree
   has no arrow-key navigation (Tab reaches every entry); related pages use an English stopword
   list only; the reader's strings are English only (German lags).
+- Store, from Phase 10: the detailed description is English only (the German summary comes from
+  the package). The structure-dump hotkey on claude.ai (`Ctrl/Cmd+Shift+D`: tags, attributes and
+  text lengths to the clipboard, never text) ships in release builds, as in 1.1.0.

@@ -125,6 +125,21 @@ code (`shared.md`). No line cap: a decision is written down in full.
   Since Phase 9 that is every page while "PDF context" is the whole document: the text is then
   read ahead in the background (see "Related pages at the top stop"). The find bar does not use
   this cache: pdf.js's find controller keeps its own copy of the text it searches.
+- **Page text goes with its document record, on every path (checked in Phase 10).** The privacy
+  policy says that removing a document removes its cached text, so the three ways a record goes
+  were checked: removed from the recent files (`deleteDocument`), "Clear recent files"
+  (`clearDocuments`) and eviction by the cap of 20 (`putDocument`). Each deletes the page text
+  in the same transaction as the record. A fourth way, a recent file whose bytes changed on
+  disk, goes through `deleteDocument` as well. A tab that still shows the document cannot put
+  text back: `putPageText` and `putPageTexts` write only for a stored record, and test for it
+  in the transaction that writes, so no row can outlive its record. Measured in Chrome 157: a
+  600-page document removed in a second tab while the first was still reading it had 48 rows
+  before, none right after and none 15 s later; opened again it was read anew (600 rows in
+  5.4 s). `db.ts` did not change in Phase 10. `db-removal.test.ts` goes through both writers of
+  page text for each of the three ways, and the `related` Chrome suite removes a recent file
+  in a second tab. What a tab holds in memory (the full text of the open document, pdf.js's own
+  copy for the find bar, rendered page images) is not stored anywhere and goes when another
+  document opens or the tab closes. Threads stay, as decided in Phase 8b.
 - **Threads are stored as references (`db.ts`, `document-history.ts`).** Per docId: page, kind,
   rects, the quote of a text selection (a region has only a label, never stored or sent) and the
   exchanges with sources. Never page text or image bytes: a reopened thread builds its context

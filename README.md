@@ -8,7 +8,8 @@ saved to a local history per conversation. Answers use your own Anthropic API ke
 It also carries a PDF reader page of its own. The same Explain / Ask works there on text you
 select in a PDF and, since 1.4.0, on a region you draw on a page (a figure, a table, a scan), with
 the pages around it as context. Side questions about a PDF are saved per document and marked on
-its pages. Since 1.5.0 the reader has search, an outline sidebar and keyboard shortcuts.
+its pages. Since 1.5.0 the reader has search, an outline sidebar and keyboard shortcuts. 2.0.0 is
+the first release for the Chrome Web Store that contains the reader.
 
 ## Prerequisites
 
@@ -16,18 +17,19 @@ its pages. Since 1.5.0 the reader has search, an outline sidebar and keyboard sh
 
 ## Commands
 
-| Command          | What it does                                                        |
-| ---------------- | ------------------------------------------------------------------- |
-| `pnpm install`   | Install dependencies (runs `wxt prepare` to generate `.wxt/` types) |
-| `pnpm dev`       | Dev mode — builds and opens a browser with the extension loaded     |
-| `pnpm build`     | Production build to `.output/chrome-mv3`                            |
-| `pnpm zip`       | Store-uploadable zip in `.output/`                                  |
-| `pnpm icons`     | Re-render `public/icon/source.svg` to the manifest PNG sizes        |
-| `pnpm fixtures`  | Regenerate the PDF test fixtures in `tests/fixtures/`               |
-| `pnpm test`      | Run the unit tests once (Vitest)                                    |
-| `pnpm typecheck` | `tsc --noEmit`                                                      |
-| `pnpm lint`      | ESLint                                                              |
-| `pnpm check`     | typecheck + lint + test                                             |
+| Command            | What it does                                                           |
+| ------------------ | ---------------------------------------------------------------------- |
+| `pnpm install`     | Install dependencies (runs `wxt prepare` to generate `.wxt/` types)    |
+| `pnpm dev`         | Dev mode — builds and opens a browser with the extension loaded        |
+| `pnpm build`       | Production build to `.output/chrome-mv3`                               |
+| `pnpm zip`         | Store-uploadable zip in `.output/`                                     |
+| `pnpm icons`       | Re-render `public/icon/source.svg` to the manifest PNG sizes           |
+| `pnpm fixtures`    | Regenerate the PDF test fixtures in `tests/fixtures/`                  |
+| `pnpm screenshots` | Turn the captures in `docs/store/raw/` into 1280×800 store screenshots |
+| `pnpm test`        | Run the unit tests once (Vitest)                                       |
+| `pnpm typecheck`   | `tsc --noEmit`                                                         |
+| `pnpm lint`        | ESLint                                                                 |
+| `pnpm check`       | typecheck + lint + test                                                |
 
 `pnpm check:chrome` builds and then drives the unpacked extension in a real, headless Chrome
 (the reader, a stand-in claude.ai page, side questions in the reader with the API answered
@@ -134,10 +136,12 @@ claude.ai. It opens in a new tab.
 - **Remembering:** page, position, zoom and layout are saved per document and restored when it is
   opened again. The empty reader lists up to 20 recent files with the page reached. The reader keeps
   a handle to each file, not a copy, so Chrome may ask once for access when a recent file is
-  reopened, or after the tab is reloaded.
+  reopened, or after the tab is reloaded. Removing a file from the recent files, or **Clear
+  recent files**, also deletes the page text the reader cached for it; side questions about it
+  stay until you clear them.
 - **Theme:** the toolbar button switches between following the system, light and dark.
 
-Known limitations in 1.5.0:
+Known limitations in 2.0.0:
 
 - A region is drawn with the mouse; there is no keyboard or touch way to draw one yet.
 - Threads are tied to the exact file: an edited or re-saved copy of a PDF is a different document
@@ -173,3 +177,11 @@ Both surfaces must switch: the options page (tab title, labels, help text, butto
 UI on claude.ai (toolbar, popover placeholders and tooltips, history list, error messages). A key
 missing from the active locale falls back to English and, in dev builds, logs one
 `[subthread] i18n` warning per key in the console.
+
+## Releasing
+
+[docs/RELEASING.md](docs/RELEASING.md) is the checklist for a store release: version, checks,
+the zip and its inspection, tags, the live privacy policy, the dashboard. The texts to paste into
+the dashboard are in [docs/STORE_LISTING.md](docs/STORE_LISTING.md) and the privacy policy is
+[docs/PRIVACY.md](docs/PRIVACY.md). `pnpm screenshots` turns the captures in `docs/store/raw/`
+(gitignored) into the five 1280×800 screenshots the store asks for.

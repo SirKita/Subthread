@@ -13,7 +13,8 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
 - `public/_locales/<lang>/messages.json` — every user-visible string (en, de). `src/lib/i18n.ts` —
   `t(key, substitutions?)` over `chrome.i18n` with typed keys and an English fallback.
 - `package.json` — scripts: `dev`, `build`, `zip`, `check` (typecheck + lint + test), `icons`,
-  `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`), `check:chrome`.
+  `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`), `check:chrome`,
+  `screenshots` (`scripts/screenshots.mjs`, store screenshots from `docs/store/raw/`).
   `pnpm-workspace.yaml` — `allowBuilds` (esbuild, sharp): pnpm 12 ignores the `pnpm` field of
   `package.json`.
 - `src/entrypoints/background.ts` — service worker: streaming port, one-shot messages, action click.
@@ -42,6 +43,8 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
   Phase 9 `find` and `related`), run by
   `pnpm check:chrome`, not part of `pnpm check`. Its `README.md` lists what cost a debugging round.
 - `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs; `scripts/icons.mjs` renders the PNGs.
+  `docs/RELEASING.md` — the release checklist. `docs/store/` (gitignored) — raw captures and the
+  screenshots made from them.
 
 ## API client
 
@@ -150,8 +153,45 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
 - **`MessageKey` is `keyof` a typed JSON import** of `_locales/en/messages.json`: a typo fails
   typecheck, no generator. `t()` falls back to English when `chrome.i18n` lacks the key or is absent.
 
+- **The store summary is `appDescription`, at most 132 characters (Phase 10).** The store takes
+  the summary of a listing from the manifest description, per locale, and a manifest
+  description may have at most 132 characters. `i18n.test.ts` holds every locale to that; a
+  locale without the key shows the English one, so that is the one measured for it.
+
 ## Tests
 
 - **Real-Chrome checks (`tests/chrome/`).** `pnpm check:chrome` builds, then drives the unpacked
   build over CDP, with `api.anthropic.com` intercepted in the service worker and answered by a
   canned stream (no key, no network). Not in `pnpm check`: it needs Chrome and takes minutes.
+- **A script's test sits beside the script (`scripts/*.test.mjs`, Phase 10).** Vitest includes
+  `scripts/**/*.test.mjs` besides `src/**/*.test.ts`. The scripts are plain Node modules outside
+  the TypeScript project, so their tests are plain modules too; a `.ts` test importing an `.mjs`
+  script would need `allowJs` or a declaration file for one helper.
+
+## Release
+
+- **The store documents are held to the code (Phase 10).** `docs/PRIVACY.md` was written from
+  the source, statement by statement: the one `fetch` (`claude-client.ts`), what the two request
+  builders put into a request, what `settings.ts`, `store.ts` and `db.ts` keep, which controls
+  delete what. Two things the plain summary "only when you ask a question" would get wrong are
+  in it on purpose: "Test connection" on the settings page also calls the API (a fixed message,
+  the key, nothing of the user's), and on claude.ai the conversation around a selection is read
+  when the text is selected, before anything is asked. The policy has no links and names
+  Anthropic's terms without one. `docs/STORE_LISTING.md` is one fenced block per dashboard
+  field so a field is pasted, not retyped; its test instructions quote the labels of the build.
+- **The zip is inspected, not the build folder (`docs/RELEASING.md`).** The store reviewer gets
+  the zip and compares its manifest with the published version's. The inspection looks for an
+  API key by the string `sk-ant-`: the zip has that string five times and all five are
+  `sk-ant-...`, the placeholder of the key field (two locale catalogs, three bundles with the
+  English fallback), as 1.1.0 had. So the rule is "nothing longer than the placeholder", not
+  "no match".
+- **Store screenshots are cut by maths of our own (`scripts/screenshots.mjs`).** The script
+  works out the largest centred part of a capture with the proportions of 1280×800
+  (`coverRegion`), extracts it and scales it to exactly that size, instead of leaving the cut to
+  sharp's `fit: 'cover'`: the function that decides what is kept is the one the unit test
+  covers. Transparency is flattened onto white and the output is forced to sRGB, so a greyscale,
+  palette or 16-bit capture also comes out as 24-bit RGB; the script reads the PNG header of
+  each file it wrote (bit depth 8, colour type 2) and stops if it is anything else. Inputs are
+  taken in name order with numbers compared as numbers ("2" before "10"). A screenshot left
+  over from a run with more captures is reported, not deleted. The captures show real
+  conversations and documents, so `docs/store/` is gitignored.

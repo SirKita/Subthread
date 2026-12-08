@@ -52,6 +52,12 @@ find bar must show is worked out from the fixture itself, not copied from a run.
 `scripts/fixtures.mjs --plant`: one phrase stands on page 300 and on page 41, one word of it on
 page 555, so there is exactly one right answer to "which far pages are related".
 
+`related` also holds the check behind a sentence of the privacy policy (Phase 10): a recent file
+removed in a second tab loses every row of its cached page text, the tab that still shows it
+cannot put the text back, its side questions stay, and the file opened again is read anew. It
+sits there because that suite runs with "PDF context" at the whole document, where the reader
+caches the text of every page without being asked.
+
 `claude-colours.json` is that baseline: the computed colours of every part of the toolbar and
 popover, in light and in dark, including hover states. A change to `src/ui/styles.css` that is
 not meant to alter claude.ai must leave it passing. When a colour change on claude.ai is
