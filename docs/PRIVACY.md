@@ -1,63 +1,82 @@
 # Subthread — Privacy
 
-Last updated: 2026-10-28
+Last updated: 2026-12-08
 
-## The short version
+## What Subthread is
 
-Subthread lets you highlight a phrase on claude.ai and ask a quick side question
-about it. Everything it does happens between your browser and Anthropic's API,
-using your own API key. Nothing is ever sent to us — we don't run any servers,
-and there are no analytics, trackers, or telemetry of any kind.
+Subthread lets you ask quick side questions about text you highlight on claude.ai and in PDFs
+you open in its built-in reader. Answers come from Anthropic's API, using your own API key.
 
 Subthread is not affiliated with Anthropic.
 
-## What leaves your browser
+## What leaves your browser, and when
 
-When you press Explain or Ask, the extension sends one request to
-`api.anthropic.com` (Anthropic's official API). That request contains:
+Something is sent only when you click Explain or submit a question, and only to Anthropic's API
+(`api.anthropic.com`), authenticated with your key:
 
-- the text you highlighted,
-- nearby conversation text (so the answer understands the context),
-- your question, if you typed one,
-- your Anthropic API key, which authenticates the request.
+- **On claude.ai:** the text you highlighted, the message it is in and the messages before it
+  (up to your "Conversation context" setting), and your question.
+- **In the PDF reader:** the text you highlighted, or an image of the region you selected; the
+  text of the pages around it, up to your "PDF context" setting; an image of the page you are
+  on; images of scanned pages in that range; the file name; and your question. At "Whole
+  document", when a document is too long to send whole: also the text of its first two pages
+  and of other pages matching the words of your selection or question.
+- **Follow-up questions** resend the same context, plus the earlier questions and answers.
+- **With web search on**, Anthropic's web search tool may search the web using your question
+  and context. You can turn it off in Settings.
 
-When web search is on (the default; you can turn it off in the extension's
-settings), your question and the relevant conversation context may be used by
-Anthropic's web search tool to query the web, and the answer then cites the
-pages it used.
+One exception: "Test connection" in Settings sends a fixed test message with your key.
 
-That is the only network destination the extension can talk to — the browser
-enforces this through the extension's permissions. Your use of the Anthropic
-API is governed by Anthropic's own privacy policy and terms.
+Nothing is sent to us. We run no servers and collect no analytics.
+
+## What is read on your device without being sent
+
+PDFs are opened and drawn locally and are never uploaded as files. Page text is read locally
+for search and to prepare context. On claude.ai, the conversation around your selection is read
+when you select text. None of it leaves your device until you ask a question.
 
 ## What is stored on your device
 
-Stored in your browser's local extension storage, and nowhere else:
+- Your API key and settings.
+- Your side questions from claude.ai: the highlighted text, the conversation text they used,
+  the conversation's ID, your questions, the answers and their sources.
+- For the PDF reader:
+  - a list of recent files: name, size, page count, when you last opened it, where you stopped
+    reading (with zoom and layout), a fingerprint of the file, and a file handle that lets
+    Chrome reopen the file with your permission, not a copy of the file.
+  - cached page text of documents you opened.
+  - your side questions, with the quoted text, page position, answers and sources. A selected
+    region is stored as a position, not an image.
+  - a few display preferences.
 
-- your Anthropic API key,
-- your settings (model choice, how much conversation context to send, whether
-  web search is allowed),
-- your subthread history: the highlighted phrases, short snippets of the
-  surrounding conversation, the questions and answers from each thread, and
-  the web pages an answer cited.
+Kept at most: 20 recent files, 300 claude.ai side questions (50 per conversation), 500 per PDF.
+Older entries are removed automatically.
 
-History is capped (at most 50 threads per conversation, 300 in total) and old
-entries are deleted automatically.
+## How to delete it
 
-## How to delete your data
+- **Side questions:** in History, delete one with the × next to it, or use "Clear history for
+  this conversation" or "Clear history for this document". "Clear all history" in Settings
+  removes them all.
+- **Document records and their cached text:** on the reader's start page, the × next to a
+  recent file ("Remove from recent files"), or "Clear recent files". Side questions about a
+  document stay until you delete them.
+- **Your API key:** empty the field in Settings and save.
+- **Everything:** removing the extension deletes everything.
 
-- Delete a single history entry with the × next to it, or use "Clear history
-  for this conversation" in the popover.
-- Use "Clear all history" on the settings page to remove every saved thread.
-- Removing the extension deletes everything it stored, including your API key.
+## How Anthropic handles what you send
 
-## Access to claude.ai pages
+Anthropic handles what you send under its own terms and privacy policy.
 
-The extension runs only on `claude.ai`. It reads the page solely to find the
-conversation text around your highlight, and it never modifies or sends
-anything into your Claude conversation. It does not read other tabs or any
-other website.
+## Why the extension asks for each permission
 
-## Questions
+- **storage:** keeps your API key, settings and claude.ai side questions on your device.
+- **api.anthropic.com:** sends your questions to Anthropic's API, the only site the extension
+  contacts.
+- **Access to claude.ai pages:** notices the text you select, reads the conversation around it
+  and shows the toolbar and answer popover. It never types into or changes your conversation.
+
+The PDF reader needs no extra permission and opens only files you choose.
+
+## Contact
 
 Contact: nikitayentus@berkeley.edu
