@@ -204,7 +204,8 @@ has no answer for it, it has **failed** and so has the run.
 What Kit A found by running the suites beside a CPU burner: a Node process with N worker
 threads in a tight loop, on a machine with 12 logical processors (N = 12 fills it, N = 36
 overcommits it three times), and by three full runs on the idle machine afterwards. The
-text layer and the lingering Chrome are in `tests/chrome/README.md` as well.
+text layer and the lingering Chrome are in `tests/chrome/README.md` as well. Kit A.1 came
+back to five of the entries; what it did and found stands at the end of each.
 
 - **related, "a question asked before the document is read waits for it…": reproduced and
   fixed.** `TypeError: Cannot read properties of undefined (reading 'getBoundingClientRect')`
@@ -230,7 +231,11 @@ text layer and the lingering Chrome are in `tests/chrome/README.md` as well.
   frame falls between the first size and the last, the view of that moment is stored and the
   screen is put right afterwards without another save. That would be a defect of the reader
   (a document reopening on another page than it was left on), not of the check, and it is
-  why the check was left as it is.
+  why the check was left as it is. Kit A.1 saw it once more, in a run of the suite on the
+  idle machine: the list said `p. 7 of 8`, the page next to the right one, which is what the
+  above would produce. It was not looked into (not in that brief). One thing that may
+  matter: the check before it opens the document in a second tab too, to keep access to the
+  file alive, so for a while two tabs store a view of the same document.
 - **related, "removing a recent file empties its cached page text; its side question stays;
   the file is read anew" (expected "that question is saved too: 1"): a defect of the product,
   not of the check; left alone.** It failed in one of the three full runs on the idle
@@ -244,18 +249,51 @@ text layer and the lingering Chrome are in `tests/chrome/README.md` as well.
   person rarely does and a script does one time in three. Waiting longer in the check
   cannot help, and a pause before the Escape would hide the defect, so the check stands and
   the flake rule reports it until the popover saves what it has when it closes (`src/ui/`,
-  outside Kit A).
-- **find, "R starts region select and O toggles the outline…": seen once, not looked into.**
-  In one full run on the idle machine `openByDrop` of `text.pdf` timed out after 60 s at the
-  start of that check, and the check after it failed for want of the document; both passed
-  when the flake rule ran them again. The README's note on a document that comes back where
-  it was left is the first thing to check.
+  outside Kit A). Kit A.1 fixed it in the product: a thread is saved where its stream ends,
+  not in an effect (`shared.md`, History). Closed from inside the page in the very frame
+  that shows the answer as finished, 10 times each: the thread was lost 10 times of 10
+  before, for first answers and for follow-ups, in the reader and on claude.ai, and never
+  after. The check alone, 12 times as above: a side question missing in 1 run with the old
+  build that day, in none with the fix.
+- **find, "R starts region select and O toggles the outline…": a drop the reader did not
+  take; a weakness of the product, left alone.** In one full run on the idle machine
+  `openByDrop` of `text.pdf` timed out after 60 s at the start of that check, and the check
+  after it failed for want of the document; both passed when the flake rule ran them again.
+  Kit A.1: the suite alone passed 10 times of 10 on the idle machine. The steps around that
+  drop (the document opened beside the sidebar, a reload, `outline.pdf`, a narrow window and
+  back, the sidebar closed, the drop), repeated in one Chrome, failed in the third round, in
+  each of two tries, and the wait that ran out said what the page showed: the document from
+  before, in a tab that was hidden. Chrome had a third tab, showing the dropped file in its
+  own viewer. Why: when a file is dropped, Chrome looks once more at what is under the
+  pointer, and if that is not the element of the last `dragover` it fires `dragenter` on the
+  new one where `dragover` would have been. The reader cancels `dragover` and `drop` but not
+  `dragenter` (`onDragEnter`, `src/entrypoints/reader/App.tsx`), so the drop counts as
+  refused: no `drop` event, and Chrome opens the file itself in a new foreground tab. The
+  element changes when a page gets its text layer or is drawn again after a zoom or a change
+  of width, which is just when a check drops the next file. Made to happen on purpose (an
+  element put under the pointer between `dragOver` and the drop): the events were
+  `dragenter`, `dragover`, `dragenter` on the new element, `dragleave`, and no `drop`; the
+  file opened in Chrome's tab. The same with `dragenter` cancelled by a listener of the
+  probe: `drop` arrived and the reader opened the file. An element that changes between
+  `dragEnter` and `dragOver` does no harm, so sending `dragOver` twice would not help. A
+  person rarely drops within milliseconds of the page changing; the weakness is real all the
+  same (the HTML drag-and-drop model wants both events cancelled), and aiming the drops of
+  the checks at something that never changes would stop the suite from ever meeting it, so
+  the checks stand. It is very likely what failed "errors: not a PDF…" in Kit A too: that
+  check drops a file the moment the one before it is painted, and in 108 drops beside the
+  burner the error itself was never later than 1.4 s. In the 8 loaded runs of Kit A.1 it
+  struck once, at the first drop of "mixed page sizes…", right after a zoom change.
 - **Three more checks of the reader suite fail under that load, and were left alone** (the
   brief for Kit A limited changes to the two checks above): "toolbar icon on a non-claude.ai
   tab opens the reader in a new tab" and "claude.ai popover header: PDF reader button at
   440px" count the tabs after a fixed `sleep` (6 and 7 of the 8 loaded runs), and "errors: not
   a PDF, damaged, password-protected…" timed out once waiting for the message. The flake rule
-  catches them; waiting for the tab count instead of sleeping would harden them.
+  catches them; waiting for the tab count instead of sleeping would harden them. Kit A.1 did
+  that (`waitTargets`, `framePainted`, and for what must not open `noSoonerThan`: see the
+  README), also in the two other checks that counted tabs after a sleep. After, 8 runs
+  beside 36 threads: none of the five failed. The check with the toolbar icon took up to 17 s in
+  those runs; it used to give the tab 1.2 s. The timeout of "errors…" was not a
+  sleep; see the entry on `find` above.
 - **A Chrome that was told to end can outlive the run by minutes.** The harness used to ask
   Chrome to close, wait at most 3 s and kill it. Beside twelve busy threads on a twelve-thread
   machine, `kill()` returns true and the browser and its processes are still there 8 s later;
@@ -264,4 +302,8 @@ text layer and the lingering Chrome are in `tests/chrome/README.md` as well.
   `close()` (`cdp.mjs`) waits for the process to be gone (5 s after asking, 10 s after
   killing), and `freshDir` (`harness.mjs`) does not wait for a folder it cannot empty: it
   leaves it, uses a sibling `name.<time>` for this run, and a later run removes what was
-  left. Waiting instead would stall every rerun for as long as the machine is busy.
+  left. Waiting instead would stall every rerun for as long as the machine is busy. Since
+  Kit A.1 "a later run" is the next one of any suite: `run.mjs` starts with
+  `sweepLeftovers()`, which removes every such sibling that is no longer held. Before,
+  `freshDir` removed only those of the name it was asked for, and two were lying there from
+  the loaded runs of that day.

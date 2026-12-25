@@ -112,3 +112,8 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
 - Store, from Phase 10: the detailed description is English only (the German summary comes from
   the package). The structure-dump hotkey on claude.ai (`Ctrl/Cmd+Shift+D`: tags, attributes and
   text lengths to the clipboard, never text) ships in release builds, as in 1.1.0.
+- Reader, from Kit A.1: a file dropped while the page under the pointer is being redrawn is
+  not taken, and Chrome opens it in a tab of its own (`onDragEnter` does not cancel the event;
+  `tests/chrome/README.md`). The recent files have twice shown another page than the one
+  `mixed-sizes.pdf` was left on (7 for 6 the time the check could say which); unexplained
+  (`docs/architecture/agent.md`).
