@@ -481,6 +481,8 @@ function scan(text, dialect, state, around, expansionsOnly) {
       }
       if (c === '|') {
         endCommand();
+        // After a single | the next command reads what this one wrote.
+        if (d !== '|') command.piped = true;
         i += d === '|' || d === '&' ? 2 : 1;
         continue;
       }
@@ -1251,6 +1253,47 @@ function plainArgs(args, dialect) {
   return plain;
 }
 
+/** What a command of the tables above does, with or without a path: delete, move, write, or null. */
+function fileAction(name, dialect) {
+  const cmdlet = dialect === 'powershell' && POWERSHELL_CMDLETS[POWERSHELL_ALIASES[name] ?? name];
+  if (cmdlet) return cmdlet.action;
+  return Object.hasOwn(FILE_COMMANDS, name) ? FILE_COMMANDS[name] : null;
+}
+
+/** Commands that name files for the next one: `find x | xargs rm`, `Get-ChildItem x | Remove-Item`. */
+const LISTS_FILES = new Set([
+  ...['find', 'ls', 'dir', 'echo', 'printf', 'write-output'],
+  ...['gci', 'get-childitem', 'gi', 'get-item', 'rvpa', 'resolve-path'],
+]);
+
+/**
+ * The paths a delete or a move is handed through a pipe: those that the commands before it in
+ * the pipeline were given, where they list files. `stages` are the words of those commands.
+ */
+function pipedTargets(action, stages, dialect) {
+  const targets = [];
+  for (const words of stages) {
+    for (const leaf of leaves(words, dialect)) {
+      if (leaf.script !== undefined || !LISTS_FILES.has(leaf.name)) continue;
+      let paths = plainArgs(leaf.args, leaf.dialect);
+      if (leaf.name === 'find') {
+        const end = leaf.args.findIndex((arg) => /^[-(!]/.test(arg));
+        paths = leaf.args.slice(0, end === -1 ? leaf.args.length : end);
+      } else if (leaf.dialect === 'powershell' && !['echo', 'write-output'].includes(leaf.name)) {
+        const { positionals, named } = powershellArgs(leaf.args);
+        const given = named.filter(
+          (p) => 'path'.startsWith(p.name) || 'literalpath'.startsWith(p.name),
+        );
+        paths = [...positionals.slice(0, 1), ...given.map((p) => p.value)].flatMap((value) =>
+          value.split(','),
+        );
+      }
+      targets.push(...paths.map((path) => ({ path, action })));
+    }
+  }
+  return targets;
+}
+
 /** The paths a command deletes, moves or writes: `{ path, action }` each. Best effort. */
 function fileTargets(name, args, dialect) {
   const as = (action) => (path) => ({ path, action });
@@ -1406,8 +1449,12 @@ function checkCommandLine(text, dialect, start, ctx, depth) {
     }
     return start;
   };
-  for (const { words, redirects, scope } of commands) {
+  /** The commands of the pipeline each list is in the middle of, as their words. */
+  const pipelines = new Map();
+  for (const { words, redirects, scope, piped } of commands) {
     const cwd = cwdOf(scope);
+    const before = piped ? (pipelines.get(scope) ?? []) : [];
+    pipelines.set(scope, [...before, words]);
     const shown = words.slice(0, 2).join(' ') || 'A redirection';
     for (const file of redirects) {
       const denied = checkTarget(file, 'write', `${shown} > ${file}`, ctx, cwd);
@@ -1423,9 +1470,13 @@ function checkCommandLine(text, dialect, start, ctx, depth) {
       } else if (leaf.name === 'git') denied = checkGit(leaf.args, ctx, cwd);
       else {
         denied = checkUpload(leaf.name, leaf.args);
-        for (const { path, action } of denied
-          ? []
-          : fileTargets(leaf.name, leaf.args, leaf.dialect)) {
+        const targets = denied ? [] : fileTargets(leaf.name, leaf.args, leaf.dialect);
+        const does = fileAction(leaf.name, leaf.dialect);
+        // A delete or a move at the end of a pipe takes its files from what stands before it.
+        if (!denied && before.length > 0 && (does === 'delete' || does === 'move')) {
+          targets.push(...pipedTargets(does, before, dialect));
+        }
+        for (const { path, action } of targets) {
           denied = checkTarget(path, action, leaf.name, ctx, cwd);
           if (denied) break;
         }
