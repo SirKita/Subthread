@@ -46,7 +46,8 @@ about a document too large to send whole also carries related pages from elsewhe
 - `src/ui/` — the shared toolbar and popover, mounted by both surfaces through a `Surface`.
 - `tests/` — Vitest setup and fakes; `tests/chrome/` — real-Chrome suites (`pnpm check:chrome`).
 - `scripts/` — `icons.mjs` (PNG icons), `fixtures.mjs` (the PDFs in `tests/fixtures/`),
-  `screenshots.mjs` (store screenshots from `docs/store/raw/`, gitignored).
+  `screenshots.mjs` (store screenshots from `docs/store/raw/`, gitignored), `agent/` (`verify.mjs`,
+  `release-check.mjs`: checks with evidence in `.agent/`, gitignored).
 - `docs/architecture/` — files and decisions per area (next section). `docs/dom-docs/` —
   claude.ai DOM dumps. `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs.
   `docs/RELEASING.md` — the release checklist.
@@ -66,10 +67,11 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
 | `src/ui/input-guard.ts`, claude.ai selectors, `docs/dom-docs/`                    | `docs/architecture/chat.md`   |
 | `src/entrypoints/reader/`, `src/lib/reader/`, `src/lib/api/document-prompts.ts`   | `docs/architecture/reader.md` |
 | pdf.js, the reader database, PDF context, regions, threads, marks, fixtures       | `docs/architecture/reader.md` |
+| `scripts/agent/`, `.agent/`                                                       | `docs/architecture/agent.md`  |
 
 ## Workflow
 
-- `pnpm check` (typecheck + lint + test) must pass before every commit.
+- `pnpm check` (typecheck + lint + format check + test) must pass before every commit.
 - One commit per brief item. Prefixes as in history: `feat(popover):`, `fix:`, `docs:`, `chore:`.
 - `DEBUG` flags in `claude.content.ts` and `input-guard.ts` stay `false` in commits.
 - Line endings are LF on every platform (`.gitattributes`: `* text=auto eol=lf`; png, zip and pdf

@@ -12,9 +12,10 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
   bundled English fallback; a `build:publicAssets` hook copies pdf.js's runtime assets to `pdfjs/`.
 - `public/_locales/<lang>/messages.json` — every user-visible string (en, de). `src/lib/i18n.ts` —
   `t(key, substitutions?)` over `chrome.i18n` with typed keys and an English fallback.
-- `package.json` — scripts: `dev`, `build`, `zip`, `check` (typecheck + lint + test), `icons`,
-  `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`), `check:chrome`,
-  `screenshots` (`scripts/screenshots.mjs`, store screenshots from `docs/store/raw/`).
+- `package.json` — scripts: `dev`, `build`, `zip`, `check` (typecheck + lint + `format:check` +
+  test), `icons`, `fixtures` (`scripts/fixtures.mjs` writes the PDFs in `tests/fixtures/`),
+  `check:chrome`, `screenshots` (`scripts/screenshots.mjs`, store screenshots from
+  `docs/store/raw/`). `scripts/agent/` (verification tooling) has its own file, `agent.md`.
   `pnpm-workspace.yaml` — `allowBuilds` (esbuild, sharp): pnpm 12 ignores the `pnpm` field of
   `package.json`.
 - `src/entrypoints/background.ts` — service worker: streaming port, one-shot messages, action click.
@@ -42,6 +43,7 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
 - `tests/chrome/` — real-Chrome suites over CDP (`reader`, `claude`, `ask`, `threads`, and since
   Phase 9 `find` and `related`), run by
   `pnpm check:chrome`, not part of `pnpm check`. Its `README.md` lists what cost a debugging round.
+  `run.mjs` takes `--suite` and `--grep` and writes `.agent/chrome/last-run.json` for scripts.
 - `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs; `scripts/icons.mjs` renders the PNGs.
   `docs/RELEASING.md` — the release checklist. `docs/store/` (gitignored) — raw captures and the
   screenshots made from them.
@@ -163,6 +165,9 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
 - **Real-Chrome checks (`tests/chrome/`).** `pnpm check:chrome` builds, then drives the unpacked
   build over CDP, with `api.anthropic.com` intercepted in the service worker and answered by a
   canned stream (no key, no network). Not in `pnpm check`: it needs Chrome and takes minutes.
+- **Formatting is checked, not only fixed (`pnpm format:check`, Kit A).** `prettier --check .`
+  runs in `pnpm check` after lint, so a commit cannot leave a file that `pnpm format` would
+  change. Prettier follows `.gitignore`, so `.output/` and `.agent/` are not read.
 - **A script's test sits beside the script (`scripts/*.test.mjs`, Phase 10).** Vitest includes
   `scripts/**/*.test.mjs` besides `src/**/*.test.ts`. The scripts are plain Node modules outside
   the TypeScript project, so their tests are plain modules too; a `.ts` test importing an `.mjs`
@@ -184,7 +189,8 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
   API key by the string `sk-ant-`: the zip has that string five times and all five are
   `sk-ant-...`, the placeholder of the key field (two locale catalogs, three bundles with the
   English fallback), as 1.1.0 had. So the rule is "nothing longer than the placeholder", not
-  "no match".
+  "no match". Since Kit A the inspection is a script, `scripts/agent/release-check.mjs`
+  (`agent.md`); `RELEASING.md` keeps the commands it stands for.
 - **Store screenshots are cut by maths of our own (`scripts/screenshots.mjs`).** The script
   works out the largest centred part of a capture with the proportions of 1280×800
   (`coverRegion`), extracts it and scales it to exactly that size, instead of leaving the cut to
