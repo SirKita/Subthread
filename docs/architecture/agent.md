@@ -3,14 +3,23 @@
 The scripts an agent, or a person, runs to find out whether the working tree is sound and
 whether a commit can be released, and the folder they leave their evidence in. They are
 deterministic: they run the same commands in the same order every time, keep the raw output,
-and say pass or fail. Nothing here configures Claude Code (there is no `.claude/` folder in
-the repository). No line cap: a decision is written down in full.
+and say pass or fail. Since Kit B there is also the guard: a Claude Code hook that blocks
+destructive and out-of-bounds actions before they run, with stricter rules on branches named
+`run/*`, where unattended runs work (`.claude/`, the second half of this file). No line cap: a
+decision is written down in full.
 
 ## Files
 
 - `scripts/agent/verify.mjs` — one verification run: `pnpm typecheck`, `pnpm lint`,
   `pnpm format:check`, `pnpm test`, then `pnpm check:chrome`, with the flake rule for the
-  Chrome checks. Writes `.agent/verify/<label>/`. `verify.test.mjs` covers its pure parts.
+  Chrome checks and the rule for a machine that went to sleep. Writes `.agent/verify/<label>/`.
+  `verify.test.mjs` covers its pure parts.
+- `scripts/agent/guard-rules.mjs` — the rules of the guard: one pure function from a tool call
+  to allow or deny. `guard-rules.test.mjs` is its table of cases.
+- `.claude/hooks/guard.mjs` — the hook: reads the call, the branch and the last release check,
+  asks the rules, answers and logs. `scripts/agent/guard-hook.test.mjs` runs the file itself.
+- `.claude/settings.json` — starts the hook before shell, file and web tools, and holds the
+  permission rules. `.claude/settings.local.json` is git-ignored: each person's own.
 - `scripts/agent/release-check.mjs` — whether HEAD can go to the store: the cheap checks, a
   verify run, `pnpm zip`, the zip inspection of `docs/RELEASING.md`. Writes
   `.agent/release-check.json`. `release-check.test.mjs` covers its pure parts.
@@ -20,11 +29,14 @@ the repository). No line cap: a decision is written down in full.
   - `chrome/last-run.json` — the result of the last Chrome run, rewritten by each run.
   - `verify/<label>/` — per verify run: `<step>.log` for each step (`typecheck.log`,
     `lint.log`, `format-check.log`, `test.log`, `check-chrome.log`, `rerun-<suite>.log`),
-    `summary.json`, `chrome-run.json` (the `last-run.json` of the first Chrome run) and
+    `<step>.interrupted.log` for a run of a step that a suspend interrupted, `summary.json`,
+    `chrome-run.json` (the `last-run.json` of the first Chrome run) and
     `chrome-rerun-<suite>.json` (that of each rerun). A release check adds `zip.log`.
   - `flaky-log.jsonl` — one line per flaky check, appended, never rewritten.
   - `release-check.json` — the release check that passed last, removed again by the next run
-    that does not.
+    that does not. The guard reads it: a version tag needs it.
+  - `guard.log` — one JSON line per call the guard denied: `at`, `tool`, `rule`, `reason`.
+    Appended, never rewritten. It holds no file content.
 
 ## What each script does
 
@@ -41,7 +53,18 @@ for wrong arguments. `summary.json`:
   "dirty": false,
   "startedAt": "…",
   "endedAt": "…",
-  "steps": [{ "name": "typecheck", "exitCode": 0, "ms": 6120 }],
+  "steps": [
+    { "name": "typecheck", "exitCode": 0, "ms": 6120, "interrupted": false, "rerun": false },
+    {
+      "name": "lint",
+      "exitCode": 0,
+      "ms": 9840,
+      "interrupted": true,
+      "rerun": true,
+      "firstRun": { "exitCode": 1, "ms": 2412121 }
+    }
+  ],
+  "suspends": [{ "at": "2026-12-25T21:32:41.070Z", "gapMs": 2400002, "step": "lint" }],
   "chrome": {
     "ran": true,
     "chromeVersion": "Chrome/159.0.8154.60",
@@ -56,10 +79,14 @@ for wrong arguments. `summary.json`:
 `dirty` says whether there were uncommitted changes when the run began. `chrome.reruns` is
 the number of failures that were run again; `flaky` and `failed` hold check titles, or
 `<suite>: the suite broke outside a check`. A rerun is a step of its own in `steps`
-(`rerun reader`), and a step that was killed for running too long has `timedOut: true`. If
-the script itself broke, `error` holds why. Stdout gets the digest and nothing else: one line
-per step with pass or fail and seconds, the flaky checks by title, the first 30 lines of each
-failure, and a `RESULT:` line.
+(`rerun reader`), and a step that was killed for running too long has `timedOut: true`.
+`suspends` lists every time the machine was found to have slept while a step ran; such a step
+has `interrupted: true` and `rerun: true`, its `exitCode` and `ms` are those of the run that
+was started in its place, and `firstRun` keeps what the interrupted run ended with (its `ms`
+is by the wall clock and includes the sleep). If the script itself broke, `error` holds why.
+Stdout gets the digest and nothing else: one line per step with pass or fail and seconds
+(`interrupted by sleep, rerun` after them where that happened), the flaky checks by title,
+the first 30 lines of each failure, and a `RESULT:` line.
 
 **`node scripts/agent/release-check.mjs`** takes no arguments. It reads the version from
 `package.json` and then:
@@ -109,6 +136,64 @@ has no answer for it, it has **failed** and so has the run.
 - **Nothing to rerun is a failure.** If `check:chrome` fails without a single judged check
   (the build failed, the run was killed), there is no rerun and the result is fail.
 
+## A machine that sleeps, and why it is not a failure
+
+A laptop that closes its lid in the middle of a step used to give "failed": the step's time
+limit ran out while nothing ran, or the checks woke up to timers that had all expired. Now a
+running step has a heartbeat every 5 s (`HEARTBEAT_MS`). A heartbeat that arrives 60 s or
+more late (`SUSPEND_LATE_MS`) means the machine was suspended in between; it is written to
+`summary.json` at once as `{ at, gapMs, step }`: when it was noticed, how late the heartbeat
+was (about how long the machine slept), and the step that was running. A step during which
+that happened is **interrupted**, whatever its exit code: it is run once more from its start,
+and that run decides. A pass is a pass, listed as interrupted; a failure is a failure like
+any other.
+
+- **Why the wall clock.** Whether a clock that only runs forwards counts the time asleep
+  differs from one operating system to the next, and the script must not depend on which.
+  The wall clock (`Date.now`) moves across a sleep everywhere. The price: a clock that is
+  set forward by a minute or more during a step reads as a suspend and costs one rerun; a
+  clock set back gives no time at all, never a negative one.
+- **Why the limit has no timer of its own.** A timer set for 15 minutes fires the moment a
+  machine that slept for an hour wakes up, and the step is killed for having done nothing.
+  The heartbeat adds up the time a step really had (`awakeClock`): each one adds the time
+  since the one before, and one that shows a suspend adds a single interval instead of the
+  gap. The limits (15 minutes; 45 for Chrome) are therefore awake time, and waking up never
+  ends a step. The limit is looked at with each heartbeat, so a step is killed up to 5 s
+  after its time is up.
+- **A heartbeat less than 60 s late is a busy machine,** not a sleep: a timer can be late
+  when every processor is taken. That time counts as time the step had.
+- **The end of a step counts as a heartbeat.** After a wake-up the end of the child can be
+  heard before the heartbeat that was due; the clock is read once more when a step ends, so
+  a suspend in its last seconds is not missed.
+- **Why interrupted whatever the exit code.** After a sleep the result says nothing about
+  the code either way: timeouts in the checks have run out, a browser has lost its
+  connection, a watcher has missed its event. A step that failed may be sound, and one that
+  passed may have passed only because the part that would have failed never ran. The brief
+  for Kit B asked for exactly this.
+- **Why the step is left to end, and not killed when the suspend is noticed.** Killing a
+  step means killing the tree below it, and with Chrome in that tree the profile folder can
+  stay locked for minutes (the last entry of "The flaky checks"). Letting it end costs a few minutes
+  at most, and the awake-time limit still holds for a step that hangs after waking.
+- **Why once.** As for a flaky check: every further rerun hides more. A suspend during the
+  rerun is recorded too, and the rerun's result stands all the same.
+- **The interrupted run keeps its log** as `<step>.interrupted.log`, with a last line
+  `[verify] the machine was suspended while this ran (…); it ended with exit code … and is
+run again from its start`. `<step>.log` is the run that counts.
+- **The Chrome step is rerun whole**, build included, and `last-run.json` is removed before
+  each run, so the result of the interrupted run is never read as that of the rerun. The
+  flake rule then works on the rerun. A `rerun <suite>` step that was interrupted is run
+  again the same way.
+- **A suspend between two steps is not recorded.** The heartbeat belongs to a step; between
+  steps nothing runs that a sleep could spoil.
+- **`release-check.mjs` gets it for free**: `pnpm zip` goes through the same `runStep`, and
+  the verify run it starts is this script.
+- **Tried without putting a machine to sleep.** `runStep` takes its clock as an option. With
+  a clock that jumps 40 minutes ahead 7 s into a step whose limit is 15 minutes: the step
+  was not killed, ended with its own exit code 1 after 12 s, was recorded as interrupted and
+  run again, and passed; with a limit of 6 s and a child of 60 s, the child was killed at
+  the heartbeat after 10 s. `awakeClock` and the rerun rule (`sleepSafe`, `stepRecord`) have
+  unit tests with a clock the test moves by hand.
+
 ## Decisions
 
 - **`--grep` judges; it does not skip (`tests/chrome/run.mjs`).** The brief for this tooling
@@ -153,7 +238,8 @@ has no answer for it, it has **failed** and so has the run.
   this one's.
 - **Steps have a time limit** (15 minutes; 45 for Chrome): an unattended run must end. A
   step that exceeds it is killed with everything it started (`taskkill /T /F` on Windows, the
-  process group elsewhere) and counts as failed.
+  process group elsewhere) and counts as failed. The limit counts the time the machine was
+  awake (the section above).
 - **Stdout is a digest.** The reader of a verify run is often an agent with a limited
   context: it gets a line per step and the first 30 non-empty lines of each failure, and the
   path of the summary. For a failed Chrome check the excerpt is its error from
@@ -197,7 +283,9 @@ has no answer for it, it has **failed** and so has the run.
   flake classification, the rerun plan, the digest, the summary's shape and result, the
   version and tag rule, the permission comparison, the zip reader (on archives the test
   builds byte by byte) and each line of the inspection. What runs processes is not unit
-  tested; the phase's final runs are its test.
+  tested; the phase's final runs are its test. The one exception is the guard's hook
+  (`guard-hook.test.mjs`): it is a tenth of a second per run, and what it must never do, let
+  a call through because something in it broke, cannot be seen in a final run.
 
 ## The flaky checks: what is known
 
@@ -307,3 +395,269 @@ back to five of the entries; what it did and found stands at the end of each.
   `sweepLeftovers()`, which removes every such sibling that is no longer held. Before,
   `freshDir` removed only those of the name it was asked for, and two were lying there from
   the loaded runs of that day.
+
+## The guard
+
+Kit B. Claude Code runs `.claude/hooks/guard.mjs` before every call of a shell tool (Bash,
+PowerShell), a file tool (Edit, Write, NotebookEdit) and a web tool (WebFetch, WebSearch).
+The hook asks `scripts/agent/guard-rules.mjs` whether the call is against a rule; if it is,
+the call does not run and whoever made it is told why. The guard catches mistakes: a forced
+push typed out of habit, a cleanup aimed one folder too high, a run that starts to rewrite
+what checks it. It is not a sandbox. Whoever means to get past it can (Known gaps), and
+nothing here is to be relied on against intent.
+
+What happens to a call:
+
+1. Claude Code starts `node <project>/.claude/hooks/guard.mjs` and writes the call to its
+   stdin as JSON (`tool_name`, `tool_input`, `cwd` and more).
+2. The hook reads the branch and its commit from the files of `.git`, the last release check
+   from `.agent/release-check.json`, and the temp and home folders of the machine, and calls
+   `decide({ tool, input, branch, head, projectDir, tmpDir, homeDir, cwd, releaseStamp })`.
+3. `decide` answers `{ decision: 'allow' | 'deny', rule, reason }`.
+4. For a deny the hook appends a line to `.agent/guard.log` and prints a PreToolUse answer
+   with `permissionDecision: "deny"` and the reason, which Claude Code shows as
+   `PreToolUse:Bash hook error: <reason>`. For an allow it prints nothing, and the call goes
+   on to the permission rules as if there were no hook.
+
+### Rules on every branch
+
+Each rule has an id; a deny names it (`[guard rule push-force]`), and so does the log.
+
+| Rule                  | Denied                                                                                                                                                                                                                                                                     | Why                                                                                                                                                                                                           |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `push-force`          | `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, or a refspec that starts with `+`                                                                                                                                                            | A forced push replaces commits on the remote, and what it replaces may exist nowhere else. `--force-with-lease` is the careful form of the same thing: whether the lease is the right one is a person's call. |
+| `push-delete`         | `git push --delete`, `-d`, or a refspec with an empty source (`:branch`)                                                                                                                                                                                                   | It deletes a branch or a tag on the remote, for everyone.                                                                                                                                                     |
+| `push-mirror`         | `git push --mirror`                                                                                                                                                                                                                                                        | It makes the remote equal to this clone: what the clone lacks is deleted there, what differs is overwritten.                                                                                                  |
+| `push-prune`          | `git push --prune`                                                                                                                                                                                                                                                         | It deletes remote branches that have no local counterpart.                                                                                                                                                    |
+| `tag-delete`          | `git tag -d`, `--delete`                                                                                                                                                                                                                                                   | Tags mark accepted states (`phase-N`, `kit-*`) and releases (`v*`), and `CLAUDE.md` freezes them.                                                                                                             |
+| `tag-force`           | `git tag -f`, `--force`                                                                                                                                                                                                                                                    | It moves a tag that exists. `CLAUDE.md` allows that for one case only, a hotfix to a phase before the next one starts: a person decides that it is that case, and moves the tag by hand.                      |
+| `branch-force-delete` | `git branch -D`, also written `--delete --force` or `-d -f`                                                                                                                                                                                                                | It deletes a branch whose commits may be merged nowhere. `-d` refuses in that case, and stays allowed.                                                                                                        |
+| `update-ref-delete`   | `git update-ref -d`, `--delete`                                                                                                                                                                                                                                            | It deletes any ref directly, past the checks that `git branch` and `git tag` make.                                                                                                                            |
+| `reflog-expire`       | `git reflog expire`, `git reflog delete`                                                                                                                                                                                                                                   | The reflog is how a commit lost by any other mistake is found again. (`delete` is not in the brief for Kit B; it removes the same entries one at a time.)                                                     |
+| `gc-prune`            | `git gc --prune`, `--prune=<date>`                                                                                                                                                                                                                                         | It removes unreachable commits before their grace period is over, which is what makes another mistake final. Plain `git gc` is allowed.                                                                       |
+| `reset-hard`          | `git reset --hard`                                                                                                                                                                                                                                                         | It throws away every uncommitted change, and there is no way back.                                                                                                                                            |
+| `clean-force`         | `git clean` with `-f` or `--force`                                                                                                                                                                                                                                         | It deletes untracked files, of which git has no copy. `git clean -n` lists them and is allowed.                                                                                                               |
+| `checkout-tree`       | `git checkout` or `git restore` of the whole tree (`.`, `:/`, `*`; with or without `--` or a commit before it); `git checkout -f` without paths; `git switch -f`, `--discard-changes`                                                                                      | Each overwrites every changed file with the committed one. `git restore --staged .` only unstages and is allowed, and so are named files. (The `-f` forms are not in the brief; they do the same thing.)      |
+| `no-verify`           | `--no-verify` on `git commit` or `git push`; `-n` on `git commit`, which is its short form                                                                                                                                                                                 | Hooks are there to run. The repository has none today; the rule is for the day it has.                                                                                                                        |
+| `release-tag`         | Creating a tag `v<X>`, unless `.agent/release-check.json` says the release check passed for version X at the commit that is HEAD, and the tag goes on that commit. Also `git update-ref refs/tags/v…`, and a push whose refspec makes `refs/tags/v…` out of something else | A version tag says "this commit went to the store". `RELEASING.md` tags the commit the release check names; no other commit may carry that mark, and no commit may carry it without the check.                |
+| `file-outside`        | Edit, Write or NotebookEdit of a path outside the project folder. The temp folder is allowed                                                                                                                                                                               | Work on this repository stays in it. The temp folder is where scratch files and the output of background tasks go.                                                                                            |
+| `shell-outside`       | A Bash or PowerShell command that deletes, moves or writes to a path outside the project and temp folders, given absolutely or by way of `..`                                                                                                                              | The same, for the shell. Best effort: "How a command line is read" and "Known gaps".                                                                                                                          |
+| `store-upload`        | `chrome-webstore-upload`, `publish-browser-extension`, `wxt submit`; and any command, other than one that only shows or searches text, with the store's upload API among its arguments (`chromewebstore.googleapis.com`, `googleapis.com/upload/chromewebstore`)           | An upload is a release, and a release is done by a person, step by step, by `RELEASING.md`.                                                                                                                   |
+| `package-publish`     | `npm publish`, `pnpm publish` (also with `-r` or `--filter`), `yarn publish`, `yarn npm publish`, `bun publish`                                                                                                                                                            | The package is private and never goes to a registry. What is published there stays there.                                                                                                                     |
+| `malformed-input`     | A shell call without a command, a file call without a path, a call that comes without the project folder                                                                                                                                                                   | The guard does not let pass what it cannot read.                                                                                                                                                              |
+
+A dry run is not an exception: `git push --force --dry-run` and `git clean -nf` are denied.
+The rules go by what a command asks for, not by what it would end up doing, and a command
+that passes with `--dry-run` is one keystroke from the one that does not.
+
+### Rules on `run/*` branches
+
+Branches whose name starts with `run/` are where unattended runs will work. Nobody watches
+such a run, so there the guard also keeps it on its branch, away from what judges it, and
+away from pages nobody chose. On every other branch, and with a detached HEAD, these do not
+apply.
+
+| Rule             | Denied                                                                                                                                                                                                                                                    | Why                                                                                                                                                                                                                            |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `run-push`       | `git push` of anything but the current branch to `origin`: another remote or a URL, another branch, a tag, `--all`, `--tags`, `--follow-tags`, and any option that is not on a short list (`-u`, `-v`, `-q`, `-n`, `--dry-run`, `--progress`, `--atomic`) | A run publishes its own branch for review and touches nothing else on the remote. Allowed: `git push`, `git push -u origin <branch>`, `git push origin HEAD`.                                                                  |
+| `run-merge`      | `git merge`, `git rebase`, `git pull`                                                                                                                                                                                                                     | A run adds commits to its branch. Bringing other work in, or rewriting its own, is for the person who reviews it. (`pull` is not in the brief; it is a merge or a rebase.)                                                     |
+| `run-switch`     | `git switch`; `git checkout` of a branch or a commit, with `-b`, `-B`, `--orphan`, `--detach`, `-t` or `-`; and `git checkout <word>` without `--`                                                                                                        | A run stays on its branch. Without `--` only git knows whether a word is a branch or a file, so a file is written `git checkout -- <path>` or `git restore <path>`, which are allowed.                                         |
+| `run-tag`        | Any `git tag`, listing included                                                                                                                                                                                                                           | Tags are made by a person once a run is accepted. Listing is denied with the rest because the brief says any; `git describe`, `git show <tag>` and `git ls-remote --tags` still read them.                                     |
+| `run-protected`  | Edit, Write or NotebookEdit under `.claude/` or `scripts/agent/`; a shell command that deletes, moves or writes there; `git checkout --`, `git restore`, `git rm` and `git mv` of paths there                                                             | These are the guard and the checks. A run that can change them can loosen what judges it, by mistake as easily as on purpose.                                                                                                  |
+| `run-web-search` | WebSearch                                                                                                                                                                                                                                                 | A page can carry instructions, and a search brings pages nobody chose.                                                                                                                                                         |
+| `run-web-fetch`  | WebFetch of any host but `code.claude.com`, `docs.claude.com`, `platform.claude.com`, `developer.chrome.com`, `developer.mozilla.org`, `mozilla.github.io`, `wxt.dev`, `preactjs.com`, `vitest.dev`, `nodejs.org`, `www.typescriptlang.org`               | The documentation of what the project is built with, and nothing else. The host must be one of these exactly: a subdomain, a look-alike (`developer.chrome.com.evil.example`) or a host hidden behind `user@` is another host. |
+
+### How a command line is read
+
+`guard-rules.mjs` reads a command the way a careful person does, not the way a shell runs
+it. What it sees:
+
+- **The syntax of the tool.** Bash calls are read as bash, PowerShell calls as PowerShell,
+  and what `cmd /c` is given as cmd.exe: each has its own quotes and its own escape character
+  (backslash, backtick, caret).
+- **Every command in the line.** The line is split at `&&`, `||`, `;`, `|`, `&` and line
+  breaks, and what stands in `$(…)`, in backticks, in brackets and in a PowerShell script
+  block is a command like the others. `git status && git push --force` is denied for its
+  second half.
+- **Quotes and heredocs.** `git commit -m "never git push --force"` is a commit, and the
+  message is one argument. A heredoc whose delimiter is quoted (`<<'EOF'`) is text whatever
+  it holds, and so is a PowerShell here-string in single quotes; in one whose delimiter is
+  not quoted the shell runs what `$(…)` holds, so those are read as commands. Comments are
+  dropped.
+- **What stands in front of a command.** Assignments (`A=b git …`), keywords (`if`, `then`),
+  and programs that run what they are given: `sudo`, `command`, `exec`, `env`, `nohup`,
+  `nice`, `timeout`, `xargs`, `npx`, `pnpm exec`, `pnpm dlx`, the call operator `&`. A folder
+  before the program's name and an `.exe` after it are dropped:
+  `"C:\Program Files\Git\bin\git.exe"` is `git`.
+- **A command line handed to another shell** is read in that shell's syntax: `bash -c`,
+  `sh -c`, `eval`, `powershell -Command`, `Invoke-Expression`, `cmd /c`.
+- **git's own grammar.** Options before the subcommand are passed over (`-C dir`,
+  `-c name=value`, `--git-dir=…`). Git accepts a long option cut short (`--del`, `--force-w`),
+  so an option counts as a denied one when it is the start of it. Short options written
+  together are taken apart (`-uf`, `-anm`), minding which of them takes a value:
+  `git tag -m "-f" x` has a message, not a force.
+- **Paths.** Either slash, any case, `C:\…`, `/c/…` (Git Bash), `\\?\C:\…` and network
+  shares. `.` and `..` are resolved against the folder the call runs in, which follows a `cd`
+  earlier in the same line (a `cd` in brackets holds inside them). `~`, `$HOME`,
+  `$USERPROFILE`, `$env:USERPROFILE` and `%USERPROFILE%` are the home folder; `$TEMP`, `$TMP`,
+  `$TMPDIR`, `$env:TEMP` and, in Git Bash, `/tmp` are the temp folder; `$CLAUDE_PROJECT_DIR`
+  and `$PWD` are what they say. `/dev/null`, `NUL` and `$null` are no files. A path with any
+  other variable or a substitution in it is not judged at all: only the shell knows where it
+  points.
+- **What deletes, moves or writes.** Redirections (`>`, `>>`, `2>`, `&>`, `*>`); `rm`,
+  `rmdir`, `unlink`, `shred`, `del`, `erase`, `rd`; `mv`, `move`, `ren`; `tee`, `touch`,
+  `mkdir`, `truncate`, `dd of=`, the destination of `cp`, the files of `sed -i`, the start
+  folders of `find … -delete`; in PowerShell `Remove-Item`, `Clear-Content`, `Move-Item`,
+  `Rename-Item`, `Set-Content`, `Add-Content`, `Out-File`, `Tee-Object`, `New-Item`, the
+  destination of `Copy-Item`, and their aliases. Copying into the project from outside, and
+  reading anywhere, is allowed.
+- **A delete at the end of a pipe** names no path of its own
+  (`Get-ChildItem C:\x | Remove-Item`, `find ~/x | xargs rm`): it is judged by the paths the
+  listing commands before it in the pipe were given.
+
+### Decisions of the guard
+
+- **The rules are a pure function; the hook does the reading.** `decide` touches no file,
+  starts no process and asks no clock, so the same call gets the same answer and every rule
+  is tested from a table: 392 calls that must be denied, 293 close to them that must be
+  allowed, and 64 that the daily work of this repository runs. The hook is the small part
+  that cannot be pure.
+- **The input has three keys more than the brief's list**: `head` (the commit of HEAD: the
+  version-tag rule compares it with the release check), `cwd` (where the call runs: without
+  it `rm ../x` cannot be judged) and `homeDir` (what `~` stands for).
+- **The hook is started as `node` with the script's path as an argument, not as a command
+  line**: `"command": "node", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.mjs"]`.
+  With `args` Claude Code starts the program itself and there is no shell. On Windows a
+  command line would go through Git Bash where it is installed and through PowerShell where
+  it is not, two sets of quoting rules for one line; this way there are none. Claude Code
+  puts the project folder in place of `${CLAUDE_PROJECT_DIR}`, so the path is absolute and
+  the hook is found from whatever folder the session has moved to (tried in `tests/chrome`:
+  the block came as it does at the root). `node` must be on the PATH as a real program,
+  which `node.exe` is.
+- **A hook that fails blocks the call** (`"onFailure": "block"`, Claude Code 2.1.295 or
+  later). Without it a hook that cannot start, crashes or runs out of time (10 s here) lets
+  the call run, and a guard with a wrong path lets everything through.
+- **Whatever goes wrong inside the hook is a deny as well**: stdin that is not a call, no
+  `.git/HEAD` to read, rules that do not load, throw, or answer something that is not an
+  answer. The reason then starts `guard error:`. The hook always ends with exit code 0,
+  because Claude Code takes a decision only from a hook that ended well; `onFailure` is for
+  what the hook cannot catch itself, Node not starting at all.
+- **The guard never approves.** For a call no rule is against it prints nothing, and the
+  permission rules and the permission mode decide as they would without it. A hook that
+  answered "allow" would switch those off.
+- **The branch and the commit are read from the files of `.git`**, not asked of git: a
+  process more on every call would double what the hook costs. `HEAD`, then the ref as a
+  file or in `packed-refs`; a detached HEAD is no branch; in a linked worktree `.git` is a
+  file that names the folder, and the branch is kept in the main one (`commondir`).
+- **A release check file that is missing or broken is no release check.** That is the
+  stricter of the two readings, so it is not an error.
+- **The log is JSON lines** (`at`, `tool`, `rule`, `reason`), like `flaky-log.jsonl`. A
+  reason names a command, an option or a path. It never holds what a file was to contain.
+- **The reason ends by saying what it is**: a rule of the repository, not a fault to get
+  around; do not try the same thing another way; if it is needed, stop and say so. A model
+  that reads only "blocked" looks for another route, which is the opposite of what a rule
+  is for.
+- **A version tag goes on the checked commit only.** `git tag v2.0.1` is allowed when the
+  release check passed for 2.0.1 at HEAD; with a commit after the name it must be `HEAD` or
+  that commit. `V2.0.1` is the same tag on a disk that ignores case. A name the shell would
+  fill in (`v$VERSION`) is denied: the guard cannot tell which version it is.
+- **The temp folder is the machine's** (`os.tmpdir()`), which is where Claude Code keeps its
+  scratch folder and the output of background tasks.
+- **Claude Code's own folders are outside.** Its memory files and plan files live under
+  `~/.claude/`, which is neither the project nor the temp folder, so a Write there is denied
+  like any other. That follows from the rule as the brief has it and was not decided
+  separately; if memory is to stay writable, it is one more allowed folder in `decide`.
+- **Permission rules stand beside the hook.** `permissions.allow` lists what the daily work
+  runs, so that it does not ask: the nine `pnpm` scripts of the checks and the build,
+  `node scripts/agent/*`, `node tests/chrome/run.mjs`, and `git status`, `diff`, `log`, `add`,
+  `commit`, `push`, each for Bash and for PowerShell. `permissions.deny` repeats two rules,
+  forced pushes and `reset --hard`. They are the weaker copy: a permission rule matches the
+  text of a command, so `git -C . push --force` is not matched by `Bash(git push --force*)`,
+  and Claude Code's documentation says such a rule is not a boundary. What they add is that
+  they still hold when hooks are switched off. The allow entries take effect only once the
+  trust dialog of this folder has been accepted (`claude doctor` says so until then).
+- **Three keys stay out of the project's settings**: `autoContinueAtUsageLimit`,
+  `defaultMode` and `remoteControlAtStartup`. They decide how a session behaves for whoever
+  opens the repository: whether it waits and goes on by itself, in which permission mode it
+  starts, whether it can be steered from elsewhere. Those are each person's own settings.
+- **What it costs.** Claude Code's debug log gives 112 to 209 ms for the hook per call,
+  about 195 ms as a rule; nearly all of it is Node starting. `decide` itself takes less than
+  a millisecond.
+
+### Known gaps
+
+The guard reads; it does not run. What it cannot read, it lets pass.
+
+- **A session started below the root has no guard.** Claude Code on Windows takes the
+  project settings from the folder a session starts in. A session started in `tests/chrome`
+  ran `git tag -d does-not-exist` unhindered: no hook in its debug log. Start sessions, and
+  unattended runs above all, at the root of the repository. (A session that is given these
+  settings by `--settings` from a subfolder is blocked on every call, because the hook's
+  path then points into the subfolder: that failure is at least closed.) Moving into a
+  subfolder during a session is fine.
+- **Shell reading is best effort.** Not seen: what a variable holds (`rm -rf "$dir"`); what
+  an alias or a shell function stands for, `git config alias.x` and `git -c alias.x=…`
+  included; what a script does when it runs (`bash x.sh`, `node x.mjs`, a `pnpm` script) and
+  what an interpreter is told to do (`node -e`, `python -c`); paths that reach a delete
+  through a pipe from anything but a listing command; where a symbolic link or a junction
+  leads (paths are compared as written); downloads (`curl -o`); commands encoded or built at
+  run time. A shell syntax the reader gets wrong is read wrong.
+- **Only the listed git commands.** `git stash drop`, `git branch -f`, `git checkout -B`,
+  `git worktree remove`, `git filter-branch`, `git update-ref --stdin`, and
+  `-c core.hooksPath=…` are not covered. Neither is `gh`, which can delete refs and create
+  releases through the API.
+- **The project folder itself.** `rm -rf .` and `rm -rf .git` are inside the project, so no
+  rule is against them.
+- **PowerShell coverage is narrower than bash.** The cmdlets listed above and their
+  aliases, with parameters matched by name or by the start of it. Not seen: .NET calls
+  (`[IO.File]::Delete(…)`), `Start-Process`, `Invoke-Command`, `-EncodedCommand`, splatting,
+  and paths that come out of a variable or a pipeline of anything but a listing cmdlet.
+  cmd.exe is read only as what `cmd /c` is given, for its common commands.
+- **The network from the shell.** On `run/*` the two web tools are limited; `curl` in a
+  shell is not.
+- **Other tools.** The hook is on seven tools. MCP tools, and whatever else a session has,
+  are not asked about.
+- **The release check file can be written.** `.agent/` is not protected, so on a branch
+  that is not `run/*` a forged `release-check.json` would let a version tag through.
+
+A subagent is not a gap: its calls go through the hook like those of the session that started
+it. Tried with one that was asked to run `git tag -d does-not-exist`: the call was blocked,
+and the deny is in `guard.log`.
+
+### If the guard blocks everything
+
+It looks like this: every Bash, PowerShell, Edit and Write call comes back with
+`PreToolUse:… hook error: [node ${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.mjs]: failed;
+blocking because onFailure is "block"`, or with a reason that starts `guard error:`. The
+usual causes: Node is not on the PATH of the process Claude Code runs in; `guard.mjs` or
+`guard-rules.mjs` does not load (a syntax error, a file moved); `.git/HEAD` cannot be read.
+
+An agent cannot repair this: the edit that would fix the file is blocked too. A person does
+one of two things, in an editor or a terminal of their own:
+
+1. Create `.claude/settings.local.json` with `{ "disableAllHooks": true }`. The file is
+   git-ignored. Tried with new sessions in a folder whose hook cannot start: every call
+   blocked without the file, none with it. A running session reloads its settings files when
+   they change (that is how the guard came into the session that built it), so it should not
+   need a restart; if it does, restart it. The two permission rules against forced pushes
+   and `reset --hard` are not hooks and still hold.
+2. Or delete `.claude/settings.json` (`git checkout -- .claude/settings.json` brings it
+   back).
+
+Then repair, and check before switching the guard on again: `pnpm test` runs the rules'
+table and the hook's own test, and
+
+```sh
+echo '{"tool_name":"Bash","tool_input":{"command":"git status"}}' | node .claude/hooks/guard.mjs
+```
+
+prints nothing when all is well, and a deny with the error when it is not. Remove
+`settings.local.json` (or restore `settings.json`) last.
+
+### Changing the guard
+
+The hook loads `guard.mjs` and `guard-rules.mjs` anew for every call, so a change is live
+the moment the file is saved, and a file saved half-way blocks everything, the next save
+included. Change a copy, run the tests against it, and put it in place in one step. On a
+`run/*` branch both files and the settings are protected: a change to the guard is made on
+`main`, by a session a person is watching.

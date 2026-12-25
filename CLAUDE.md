@@ -88,6 +88,9 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
   `v<version>` tag. `docs/PRIVACY.md` must stay true of the code: a change to what is sent,
   read or stored updates it in the same phase.
 - `pnpm check:chrome` must pass before tagging a phase that touches the reader or the shared UI.
+- The guard (`.claude/`, `scripts/agent/guard-rules.mjs`) blocks destructive and out-of-bounds
+  actions, more of them on `run/*` branches. A block is a rule, not a fault to work around. Start
+  sessions at the repository root. Rules, gaps, the way out: `docs/architecture/agent.md`.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
   exported signatures; test results; deviations from the brief and why; unsure/guessed (be
   specific); dependencies wanted but not added; plus anything the brief asked to see verbatim.
