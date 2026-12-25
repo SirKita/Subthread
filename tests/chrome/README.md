@@ -8,10 +8,27 @@ toolbar icon.
 ```sh
 pnpm check:chrome          # builds, then runs every suite
 node tests/chrome/run.mjs reader   # one suite against the existing build
+node tests/chrome/run.mjs --suite reader --suite find   # the same as a flag, repeatable
+node tests/chrome/run.mjs --suite reader --grep "recent files"   # judge part of a suite
 ```
 
 They are not part of `pnpm check`: they need Chrome, take a few minutes and open real windows
 off screen. Run them before tagging a phase that touches the reader or the shared UI.
+
+## Part of a run
+
+A suite is named as a bare argument or with `--suite <name>`; both may be repeated and mixed,
+and the suites run in the order given. `--grep <text>` narrows what the run is judged by to the
+checks whose title contains the text (case matters); it may be repeated, and a check that
+contains any of the texts counts. Only those checks are printed and only they decide the exit
+code. A run in which no title matched ends with exit code 2.
+
+`--grep` does not skip the other checks of the suite: they still run, unprinted. The checks of
+a suite build on each other (one opens the document the next one scrolls, a later one expects
+the recent files the earlier ones left), so a check started alone would fail for want of what
+came before it, and a rerun of a flaky check would then look like a real failure. What `--grep`
+saves is reading, not time: name the suite as well, or every suite runs. Progress on stderr
+shows every check as it runs.
 
 ## What you need
 

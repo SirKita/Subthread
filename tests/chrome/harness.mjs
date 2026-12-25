@@ -50,9 +50,22 @@ export function expect(condition, message) {
   if (!condition) throw new Error('expected: ' + message);
 }
 
+/** The texts of `--grep`: the checks a run is judged by. Empty means every check. */
+let wantedTitles = [];
+/** Set once by run.mjs, before the suites run. */
+export function selectChecks(texts) {
+  wantedTitles = [...texts];
+}
+const isSelected = (title) =>
+  wantedTitles.length === 0 || wantedTitles.some((text) => title.includes(text));
+
 /**
  * A named group of checks. `check` runs one and never throws: a failure is recorded and the
  * next check still runs. Progress goes to stderr so stdout stays clean for the summary.
+ *
+ * With `--grep` every check still runs, because the checks of a suite build on each other (one
+ * opens the document the next one reads). Only the selected ones are judged: `judged` and
+ * `failed` hold those, `results` holds all of them.
  */
 export function createSuite(name) {
   const results = [];
@@ -80,8 +93,12 @@ export function createSuite(name) {
       results.push({ title, status: 'skip', ms: 0, reason });
       progress('SKIP', title, '|', reason);
     },
+    /** The checks this run is judged by: all of them, or those `--grep` selected. */
+    get judged() {
+      return results.filter((r) => isSelected(r.title));
+    },
     get failed() {
-      return results.filter((r) => r.status === 'fail');
+      return results.filter((r) => r.status === 'fail' && isSelected(r.title));
     },
   };
 }
