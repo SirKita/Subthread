@@ -40,33 +40,52 @@ export async function waitUntil(probe, { timeout = 15000, interval = 50, label }
   }
 }
 
+/** Remove a folder with all that is in it. False when it is still in use (see freshDir). */
+function removeDir(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    if (!['EPERM', 'EBUSY', 'ENOTEMPTY', 'EACCES'].includes(error.code)) throw error;
+    return false;
+  }
+}
+
 /**
  * A clean directory under the work dir: `name`, emptied. A folder that cannot be emptied is
  * still in use: on a busy machine the Chrome of the run before takes minutes to end after it
  * was told to, and until then it holds its profile (Windows answers EPERM). Waiting for that
  * would stall a run that follows another at once, so such a folder is left alone, a sibling
- * `name.<time>` is used for this run, and the next run that can removes what was left.
+ * `name.<time>` is used for this run, and a later run removes what was left (sweepLeftovers).
  */
 export function freshDir(name) {
   mkdirSync(workDir, { recursive: true });
-  const remove = (dir) => {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return true;
-    } catch (error) {
-      if (!['EPERM', 'EBUSY', 'ENOTEMPTY', 'EACCES'].includes(error.code)) throw error;
-      return false;
-    }
-  };
   // Siblings that earlier runs left behind, now free.
   for (const entry of readdirSync(workDir)) {
     if (entry.startsWith(`${name}.`) && /^\d+$/.test(entry.slice(name.length + 1))) {
-      remove(resolve(workDir, entry));
+      removeDir(resolve(workDir, entry));
     }
   }
-  const dir = resolve(workDir, remove(resolve(workDir, name)) ? name : `${name}.${Date.now()}`);
+  const dir = resolve(workDir, removeDir(resolve(workDir, name)) ? name : `${name}.${Date.now()}`);
   mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+/**
+ * Remove every `name.<time>` folder that earlier runs left in the work dir, whichever suite it
+ * belonged to. `freshDir` only clears the siblings of the name it is asked for, so what one
+ * suite left stayed until that same suite ran again: a run of `--suite claude` never removed a
+ * leftover of `related`, and a folder made for a suite that is run rarely stayed for good.
+ * Called once by run.mjs before the suites start. A folder that is still held (its Chrome has
+ * not ended yet) stays for the next run. Returns how many there were and how many are gone.
+ */
+export function sweepLeftovers() {
+  if (!existsSync(workDir)) return { found: 0, removed: 0 };
+  const left = readdirSync(workDir, { withFileTypes: true }).filter(
+    (entry) => entry.isDirectory() && /^.+\.\d+$/.test(entry.name),
+  );
+  const removed = left.filter((entry) => removeDir(resolve(workDir, entry.name))).length;
+  return { found: left.length, removed };
 }
 
 /** Path of the Chrome to drive: CHROME_PATH, or the usual install location. */

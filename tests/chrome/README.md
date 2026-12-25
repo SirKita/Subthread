@@ -181,9 +181,13 @@ and memory of reading its whole text in the background (`related`).
   load `kill()` returns at once and the browser, with the processes it started, is still
   there seconds later, holding its profile folder: 205 s in one measurement. `close()` waits
   for the process to be gone, within limits; `freshDir` does not wait for a folder it cannot
-  empty but uses a sibling (`profile-reader.<time>`) for that run, and a later run removes
-  what was left. Without that, a run started right after another one, which every rerun of a
-  flaky check is, died on `EPERM` before its first check.
+  empty but uses a sibling (`profile-reader.<time>`) for that run. Without that, a run started
+  right after another one, which every rerun of a flaky check is, died on `EPERM` before its
+  first check. Every run starts by removing the siblings that earlier runs left, of whichever
+  suite (`sweepLeftovers`, called by `run.mjs`; one line on stderr says how many); one that is
+  still held stays for the next run. Until Kit A.1 only `freshDir` removed them, and only
+  those of the name it was asked for, so a leftover of `related` outlived every run of the
+  other suites.
 - **A tab that a click opens is there when Chrome has made it, not after a second.** Four
   checks of `reader` click something that opens a tab and count the tabs afterwards. They
   used to sleep for a fixed time first (0.9 to 1.2 s). Beside a busy processor the tab of the

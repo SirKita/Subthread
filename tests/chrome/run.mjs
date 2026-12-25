@@ -13,7 +13,7 @@
 // suite build on each other, so a check run alone would fail for want of what came before it.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { extDir, projectDir, selectChecks, workDir } from './harness.mjs';
+import { extDir, projectDir, selectChecks, sweepLeftovers, workDir } from './harness.mjs';
 import { run as ask } from './ask.mjs';
 import { run as claude } from './claude.mjs';
 import { run as find } from './find.mjs';
@@ -55,6 +55,13 @@ if (!existsSync(resolve(extDir, 'manifest.json'))) {
   usage('No build in .output/chrome-mv3. Run `pnpm build` first (`pnpm check:chrome` does).');
 }
 mkdirSync(workDir, { recursive: true });
+// Profile folders an earlier run could not remove, because its Chrome was still ending.
+const leftovers = sweepLeftovers();
+if (leftovers.found > 0) {
+  console.error(
+    `Profile folders left by earlier runs: ${leftovers.found} found, ${leftovers.removed} removed.`,
+  );
+}
 selectChecks(greps);
 
 const lastRun = { startedAt: new Date().toISOString(), chromeVersion: null, suites: [] };
