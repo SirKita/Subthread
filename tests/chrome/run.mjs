@@ -12,8 +12,8 @@
 // With --grep the other checks of the suite still run, unjudged and unprinted: the checks of a
 // suite build on each other, so a check run alone would fail for want of what came before it.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { extDir, selectChecks, workDir } from './harness.mjs';
+import { dirname, resolve } from 'node:path';
+import { extDir, projectDir, selectChecks, workDir } from './harness.mjs';
 import { run as ask } from './ask.mjs';
 import { run as claude } from './claude.mjs';
 import { run as find } from './find.mjs';
@@ -22,6 +22,8 @@ import { run as related } from './related.mjs';
 import { run as threads } from './threads.mjs';
 
 const SUITES = { reader, claude, ask, threads, find, related };
+/** What the last run found, for a script to read (README.md, "Result for scripts"). */
+const lastRunFile = resolve(projectDir, '.agent/chrome/last-run.json');
 
 const usage = (message) => {
   console.error(message);
@@ -55,26 +57,55 @@ if (!existsSync(resolve(extDir, 'manifest.json'))) {
 mkdirSync(workDir, { recursive: true });
 selectChecks(greps);
 
+const lastRun = { startedAt: new Date().toISOString(), chromeVersion: null, suites: [] };
+const writeLastRun = () => {
+  mkdirSync(dirname(lastRunFile), { recursive: true });
+  writeFileSync(lastRunFile, JSON.stringify(lastRun, null, 1) + '\n');
+};
+
 const report = {};
 let failures = 0;
 let judged = 0;
-for (const name of wanted.length > 0 ? wanted : Object.keys(SUITES)) {
-  const suite = await SUITES[name](options);
-  report[name] = { results: suite.results, facts: suite.facts };
-  console.log(`\n${name}: ${suite.facts.browser ?? 'Chrome'}`);
-  for (const result of suite.judged) {
-    const time = `${String(result.ms).padStart(6)}ms`;
-    if (result.status === 'pass') console.log(`  PASS ${time}  ${result.title}`);
-    else if (result.status === 'skip')
-      console.log(`  SKIP           ${result.title} (${result.reason})`);
-    else console.log(`  FAIL ${time}  ${result.title}\n         ${result.error}`);
+try {
+  for (const name of wanted.length > 0 ? wanted : Object.keys(SUITES)) {
+    const suite = await SUITES[name](options);
+    report[name] = { results: suite.results, facts: suite.facts };
+    lastRun.chromeVersion ??= suite.facts.browser ?? null;
+    lastRun.suites.push({
+      name,
+      checks: suite.judged.map((result) => ({
+        title: result.title,
+        status: result.status,
+        ms: result.ms,
+        ...(result.status === 'fail' ? { error: result.error } : {}),
+        ...(result.status === 'skip' ? { reason: result.reason } : {}),
+      })),
+      // Checks that ran without being judged (`--grep`), and a failure outside any check.
+      ...(greps.length > 0 ? { unjudged: suite.results.length - suite.judged.length } : {}),
+      ...(suite.facts.fatal ? { fatal: String(suite.facts.fatal) } : {}),
+    });
+    console.log(`\n${name}: ${suite.facts.browser ?? 'Chrome'}`);
+    for (const result of suite.judged) {
+      const time = `${String(result.ms).padStart(6)}ms`;
+      if (result.status === 'pass') console.log(`  PASS ${time}  ${result.title}`);
+      else if (result.status === 'skip')
+        console.log(`  SKIP           ${result.title} (${result.reason})`);
+      else console.log(`  FAIL ${time}  ${result.title}\n         ${result.error}`);
+    }
+    if (suite.facts.fatal) console.log(`  FATAL ${suite.facts.fatal}`);
+    failures += suite.failed.length + (suite.facts.fatal ? 1 : 0);
+    judged += suite.judged.length;
+    const count = (status) => suite.judged.filter((r) => r.status === status).length;
+    console.log(`  ${count('pass')} passed, ${count('fail')} failed, ${count('skip')} skipped`);
   }
-  if (suite.facts.fatal) console.log(`  FATAL ${suite.facts.fatal}`);
-  failures += suite.failed.length + (suite.facts.fatal ? 1 : 0);
-  judged += suite.judged.length;
-  const count = (status) => suite.judged.filter((r) => r.status === status).length;
-  console.log(`  ${count('pass')} passed, ${count('fail')} failed, ${count('skip')} skipped`);
+} catch (error) {
+  // A suite that could not start at all (no Chrome, say) ends the run as it always did, with
+  // the error and exit code 1; the result file says so too.
+  lastRun.fatal = String(error?.stack ?? error);
+  writeLastRun();
+  throw error;
 }
+writeLastRun();
 
 const reportFile = resolve(workDir, 'report.json');
 writeFileSync(reportFile, JSON.stringify(report, null, 1));

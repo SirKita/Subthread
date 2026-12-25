@@ -84,6 +84,36 @@ diff of the JSON file.
 Output goes to `.output/chrome-check/` (git-ignored): `report.json` with the facts each check
 recorded, `shots/` with screenshots, the browser profiles and a generated 600-page PDF.
 
+## Result for scripts
+
+Every run also writes `.agent/chrome/last-run.json` (git-ignored), which
+`scripts/agent/verify.mjs` reads instead of parsing what was printed:
+
+```json
+{
+  "startedAt": "2026-12-25T05:10:44.120Z",
+  "chromeVersion": "Chrome/159.0.8154.60",
+  "suites": [
+    {
+      "name": "reader",
+      "checks": [
+        { "title": "text PDF opens by drop and page 1 renders", "status": "pass", "ms": 932 },
+        { "title": "…", "status": "fail", "ms": 2456, "error": "expected: …" },
+        { "title": "…", "status": "skip", "ms": 0, "reason": "tests/chrome/samples/… missing" }
+      ]
+    }
+  ]
+}
+```
+
+`status` is `pass`, `fail` or `skip`; `error` is there for a failure and `reason` for a skip.
+`checks` holds the checks the run was judged by, so with `--grep` only the selected ones, and
+the suite then also has `unjudged`, the number of checks that ran beside them. A suite that
+broke outside any check has `fatal` with the error; so has the file itself when a suite could
+not start at all (Chrome not found). The file is rewritten by each run, a partial one
+included, and is not written when the run stops before any suite: an unknown suite name, or
+no build. `report.json` stays what it was, the full detail of every check that ran.
+
 ## Optional samples
 
 Five checks need PDFs that are not ours to commit. Put them in `tests/chrome/samples/`
