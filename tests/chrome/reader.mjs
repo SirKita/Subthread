@@ -27,6 +27,7 @@ import {
   projectDir,
   shots,
   sleep,
+  waitUntil,
   workDir,
 } from './harness.mjs';
 import {
@@ -39,6 +40,7 @@ import {
   named,
   openByDrop,
   rendered,
+  waitShowing,
 } from './reader-page.mjs';
 
 const CTRL = 2;
@@ -196,6 +198,39 @@ export async function run() {
     (await chrome.send('Target.getTargets')).targetInfos.filter(
       (t) => t.type === 'page' && t.url.startsWith(EXT + path),
     ).length;
+  /**
+   * Wait until exactly `count` tabs show that page of the extension. A tab that a click opens
+   * is there when Chrome has made it, and beside a busy processor that takes seconds: the
+   * fixed second these checks used to sleep was too short in most runs under load.
+   */
+  const waitTargets = (path, count, label, timeout = 30000) => {
+    let now = null;
+    return waitUntil(async () => (now = await targets(path)) === count, {
+      timeout,
+      label: () => `${label} (${now} tabs of ${path}, expected ${count})`,
+    });
+  };
+  /**
+   * What must not happen is given the time to happen that it had while these checks slept for
+   * a fixed time: resolves once `ms` have passed since `since`. It only ever follows a wait
+   * for what must happen, so it never decides whether that is seen; it keeps "and nothing
+   * else opened" from being judged earlier than it used to be.
+   */
+  const noSoonerThan = async (since, ms) => {
+    const left = since + ms - Date.now();
+    if (left > 0) await sleep(left);
+  };
+  /**
+   * Resolves when the page has painted a frame and run the timers due by then. A UI of ours
+   * that was on the page before this call has then run its effects (Preact runs them one
+   * frame and one timer after a render, and these were asked for earlier) and is laid out:
+   * it listens for a selection, and its boxes can be measured.
+   */
+  const framePainted = (page, label) =>
+    page.waitFor(
+      `new Promise((resolve) => { const giveUp = setTimeout(() => resolve(false), 2000); requestAnimationFrame(() => setTimeout(() => { clearTimeout(giveUp); resolve(true); }, 0)); })`,
+      { label, timeout: 30000, interval: 0 },
+    );
   const ownRequests = () =>
     chrome.requests.filter((r) => !r.url.startsWith('data:') && !r.url.startsWith('blob:'));
 
@@ -815,7 +850,8 @@ export async function run() {
           ],
         ]) {
           await reader.dropFiles([resolve(fixtures, file)]);
-          await reader.waitFor(
+          await waitShowing(
+            reader,
             `!!document.querySelector('.rd-error') && !document.querySelector('.rd-opening')`,
             { label: 'error for ' + file },
           );
@@ -832,7 +868,10 @@ export async function run() {
         // Still alive: a control works, and the failures left nothing in the recent files.
         const z0 = (await state(reader)).zoom;
         await clickTitle(reader, 'Zoom in');
-        await sleep(300);
+        await reader.waitFor(
+          `document.querySelector('.rd-zoom-value')?.textContent !== ${JSON.stringify(z0)}`,
+          { label: 'another zoom value after Zoom in' },
+        );
         const z1 = (await state(reader)).zoom;
         await menuChoose(reader, 'Zoom', 'Automatic');
         const names = (await reader.evaluate(RECORDS)).map((r) => r.name).sort();
@@ -1200,8 +1239,10 @@ export async function run() {
           { label: 'options mounted' },
         );
         const n0 = await targets('reader.html');
+        const clicked = Date.now();
         await clickText(options, 'button', 'Open PDF reader');
-        await sleep(900);
+        await waitTargets('reader.html', n0 + 1, 'a reader tab opened by the options page');
+        await noSoonerThan(clicked, 900);
         const n1 = await targets('reader.html');
         await options.evaluate(
           `chrome.storage.local.get('settings').then((r) => chrome.storage.local.set({ settings: { ...r.settings, apiKey: 'sk-ant-not-a-real-key' } }))`,
@@ -1230,33 +1271,48 @@ export async function run() {
     await check('reader toolbar: Settings opens the options page', async () => {
       await reader.front();
       const o0 = await targets('options.html');
+      const clicked = Date.now();
       await clickTitle(reader, 'Settings');
-      await sleep(900);
+      await waitTargets('options.html', o0 + 1, 'an options tab opened by Settings');
+      await noSoonerThan(clicked, 900);
       const o1 = await targets('options.html');
       expect(o1 === o0 + 1, 'one options tab opened');
       return { optionsTabs: [o0, o1] };
     });
 
     await check('toolbar icon on a non-claude.ai tab opens the reader in a new tab', async () => {
+      const tabCount = () => worker.evaluate(`chrome.tabs.query({}).then((tabs) => tabs.length)`);
+      const tabsBefore = await tabCount();
       const plain = await chrome.send('Target.createTarget', { url: 'about:blank' });
-      await sleep(300);
-      const n0 = await targets('reader.html');
-      const o0 = await targets('options.html');
-      const dispatched = await worker.evaluate(`(async () => {
+      try {
+        // The click goes to the last tab the extension knows of: that must be the new one.
+        await waitUntil(async () => (await tabCount()) === tabsBefore + 1, {
+          label: 'the blank tab among the tabs the extension sees',
+          timeout: 30000,
+        });
+        const n0 = await targets('reader.html');
+        const o0 = await targets('options.html');
+        const clicked = Date.now();
+        const dispatched = await worker.evaluate(`(async () => {
       const tabs = await chrome.tabs.query({});
       const tab = tabs[tabs.length - 1];
       if (typeof chrome.action.onClicked.dispatch !== 'function') return 'no dispatch';
       chrome.action.onClicked.dispatch(tab);
       return 'dispatched for tab ' + tab.id;
     })()`);
-      await sleep(1200);
-      const n1 = await targets('reader.html');
-      const o1 = await targets('options.html');
-      await chrome.send('Target.closeTarget', { targetId: plain.targetId });
-      expect(/^dispatched/.test(dispatched), 'the click could be simulated: ' + dispatched);
-      expect(n1 === n0 + 1, 'one reader tab opened: ' + n0 + ' to ' + n1);
-      expect(o1 === o0, 'the options page did not open');
-      return { dispatched, readerTabs: [n0, n1] };
+        expect(/^dispatched/.test(dispatched), 'the click could be simulated: ' + dispatched);
+        // The worker first asks the tab for its history, finds nobody there, then opens the
+        // reader: beside a busy processor that took longer than the 1.2 s this used to sleep.
+        await waitTargets('reader.html', n0 + 1, 'a reader tab opened by the toolbar icon');
+        await noSoonerThan(clicked, 1200);
+        const n1 = await targets('reader.html');
+        const o1 = await targets('options.html');
+        expect(n1 === n0 + 1, 'one reader tab opened: ' + n0 + ' to ' + n1);
+        expect(o1 === o0, 'the options page did not open');
+        return { dispatched, readerTabs: [n0, n1] };
+      } finally {
+        await chrome.send('Target.closeTarget', { targetId: plain.targetId }).catch(() => {});
+      }
     });
 
     // The content script on its real origin, without the network: every request to claude.ai
@@ -1271,8 +1327,10 @@ export async function run() {
       track(site);
       await site.waitFor(`!!document.querySelector('subthread-ui')`, {
         label: 'content script mounted',
+        timeout: 60000,
       });
-      await sleep(500);
+      // The UI takes a selection once its listeners are attached: a frame after it mounted.
+      await framePainted(site, 'a frame after the content script mounted');
       const r = await site.rect('#text');
       // Select about 70 characters on the first line: longer than the header shows.
       await site.mouse('mousePressed', r.x + 2, r.y + 12);
@@ -1294,7 +1352,8 @@ export async function run() {
       );
       await site.clickAt(ask.x, ask.y);
       await site.waitFor(`!!${shadow}.querySelector('.st-popover')`, { label: 'popover' });
-      await sleep(300);
+      // Measured once the popover has been laid out and painted.
+      await framePainted(site, 'a frame after the popover opened');
       const m = await site.evaluate(`(() => {
       const root = ${shadow};
       const pop = root.querySelector('.st-popover').getBoundingClientRect();
@@ -1309,18 +1368,27 @@ export async function run() {
       const btn = await site.evaluate(
         `(() => { const r = ${shadow}.querySelector('.st-header .st-reader').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
       );
+      const pressed = Date.now();
       await site.clickAt(btn.x, btn.y);
-      await sleep(1000);
+      await waitTargets('reader.html', n0 + 1, 'a reader tab opened by the PDF reader button');
+      await noSoonerThan(pressed, 1000);
       const n1 = await targets('reader.html');
       // The toolbar icon on this tab: history here, no new reader tab. The reader tab that just
       // opened took the foreground, so make the chat tab the active one again first.
       await site.front();
       await site.key('Escape', { code: 'Escape', keyCode: 27 });
-      await sleep(300);
+      await site.waitFor(`!${shadow}.querySelector('.st-popover')`, {
+        label: 'the Ask popover closed by Escape',
+      });
+      const iconClicked = Date.now();
       const dispatched = await worker.evaluate(
         `(async () => { const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); chrome.action.onClicked.dispatch(tab); return tab.id; })()`,
       );
-      await sleep(1000);
+      await site.waitFor(
+        `${shadow}.querySelector('.st-popover .st-highlight')?.textContent === 'History'`,
+        { label: 'the history popover opened by the toolbar icon', timeout: 30000 },
+      );
+      await noSoonerThan(iconClicked, 1000);
       const n2 = await targets('reader.html');
       const history = await site.evaluate(
         `${shadow}.querySelector('.st-popover .st-highlight')?.textContent ?? null`,

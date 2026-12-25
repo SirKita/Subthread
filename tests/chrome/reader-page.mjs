@@ -15,11 +15,43 @@ export async function mounted(page) {
 }
 export const named = (name) =>
   `document.querySelector('.rd-name')?.textContent === ${JSON.stringify(name)}`;
-/** Drop a file and wait until its first page is painted. Returns ms from drop to paint. */
+/** What the reader shows, for the message of a wait that ran out: which document, where, how far. */
+export const SHOWS = `(() => {
+  const q = (s) => document.querySelector(s);
+  return {
+    name: q('.rd-name')?.textContent ?? '',
+    page: q('.rd-page-input')?.value ?? '',
+    of: q('.rd-page-total')?.textContent ?? '',
+    painted: [...document.querySelectorAll('.pdfViewer .page[data-loaded="true"]')].filter((p) => !p.classList.contains('loadingIcon') && p.querySelector('.canvasWrapper canvas')).map((p) => Number(p.dataset.pageNumber)),
+    opening: !!q('.rd-opening'),
+    error: q('.rd-error .rd-error-text')?.textContent ?? null,
+    empty: !!q('.rd-empty'),
+    visible: document.visibilityState,
+  };
+})()`;
+/**
+ * `page.waitFor` on the reader page; when the wait runs out, the error also says what the
+ * page shows instead (SHOWS), so the failure of an unattended run can be read without rerunning.
+ */
+export async function waitShowing(page, expression, options) {
+  try {
+    return await page.waitFor(expression, options);
+  } catch (error) {
+    const shows = await page.evaluate(SHOWS).catch((failed) => 'unreadable: ' + failed.message);
+    throw new Error(`${error.message} | the page shows ${JSON.stringify(shows)}`, {
+      cause: error,
+    });
+  }
+}
+/**
+ * Drop a file and wait until its first page is painted. Returns ms from drop to paint. When
+ * that does not come, the error says what the page shows instead: the document that was open
+ * before (the drop did nothing), another page of this one, an error, or a file still opening.
+ */
 export async function openByDrop(page, file, { timeout = 60000 } = {}) {
   const t0 = Date.now();
   await page.dropFiles([file]);
-  await page.waitFor(`${named(basename(file))} && ${rendered(1)}`, {
+  await waitShowing(page, `${named(basename(file))} && ${rendered(1)}`, {
     timeout,
     interval: 20,
     label: 'open ' + basename(file),

@@ -23,6 +23,24 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 
 /**
+ * Poll `probe` (it may be async) until it returns something truthy, and return that: the twin
+ * of a page's `waitFor` for what is asked of Chrome itself, such as the list of open tabs. A
+ * timeout names what was waited for; `label` may be a function, called then, so that the
+ * message can say how far things got.
+ */
+export async function waitUntil(probe, { timeout = 15000, interval = 50, label }) {
+  const started = Date.now();
+  for (;;) {
+    const value = await probe();
+    if (value) return value;
+    if (Date.now() - started > timeout) {
+      throw new Error('timeout waiting for: ' + (typeof label === 'function' ? label() : label));
+    }
+    await sleep(interval);
+  }
+}
+
+/**
  * A clean directory under the work dir: `name`, emptied. A folder that cannot be emptied is
  * still in use: on a busy machine the Chrome of the run before takes minutes to end after it
  * was told to, and until then it holds its profile (Windows answers EPERM). Waiting for that

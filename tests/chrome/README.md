@@ -184,6 +184,24 @@ and memory of reading its whole text in the background (`related`).
   empty but uses a sibling (`profile-reader.<time>`) for that run, and a later run removes
   what was left. Without that, a run started right after another one, which every rerun of a
   flaky check is, died on `EPERM` before its first check.
+- **A tab that a click opens is there when Chrome has made it, not after a second.** Four
+  checks of `reader` click something that opens a tab and count the tabs afterwards. They
+  used to sleep for a fixed time first (0.9 to 1.2 s). Beside a busy processor the tab of the
+  toolbar icon and the tab of the popover's PDF reader button came later than that in most
+  runs (6 and 7 of 8): the worker first asks the tab for its history and opens the reader only
+  when nobody answers. `waitTargets` waits for the count, with a message that says how many
+  tabs there were. What must _not_ have opened (a second tab, the options page) cannot be
+  waited for, so `noSoonerThan` lets the rest of the old time pass before that is judged: no
+  check decides an absence earlier than it did.
+- **A UI that has just appeared has not run its effects.** Preact runs them one frame and one
+  timer after the render, so the content script's UI does not listen for a selection the
+  moment `<subthread-ui>` is in the page. `framePainted` waits for a frame and a timer of its
+  own, asked for after the UI appeared and therefore run after the UI's; it also stands for
+  "laid out", before a box is measured.
+- **A wait that runs out says what the reader shows** (`waitShowing`, used by `openByDrop`):
+  the name of the open document, the page, the pages that are painted, whether a file is
+  still opening, the error on screen, and whether the tab is visible. A run nobody watched
+  can then be read without running it again.
 - **Start a background load from a script that also stops it.** A burner started with `&` in
   Git Bash was not ended by `kill $!` (the shell's pid is not the Windows one) and kept the
   machine busy through the next runs.
