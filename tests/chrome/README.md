@@ -202,6 +202,21 @@ and memory of reading its whole text in the background (`related`).
   the name of the open document, the page, the pages that are painted, whether a file is
   still opening, the error on screen, and whether the tab is visible. A run nobody watched
   can then be read without running it again.
+- **A drop the reader does not take is opened by Chrome itself, in a tab of its own.** It
+  reads like this: `timeout waiting for: open text.pdf | the page shows
+{"name":"outline.pdf", …, "visible":"hidden"}`: the document from before, in a tab that is
+  no longer in front. At the moment of a drop Chrome looks once more at what is under the
+  pointer. If that is another element than at the last `dragover` (the text layer of a page
+  has arrived, a page was redrawn after a zoom or after the sidebar closed), it fires
+  `dragenter` for the new element where `dragover` would have been. The reader cancels
+  `dragover` and `drop` but not `dragenter`, so Chrome takes the drop as refused, never fires
+  `drop`, and opens the file in a new foreground tab. A person rarely drops a file within
+  milliseconds of the page changing under it; a check that opens one file right after another
+  does (`find`: one full run in about ten on a quiet machine; `reader` beside a burner: see
+  `docs/architecture/agent.md`). It is a weakness of the reader (`onDragEnter` in
+  `src/entrypoints/reader/App.tsx`), not of the checks, and they were left as they are: with
+  `dragenter` cancelled as well, the same sequence opens the file. Sending `dragOver` twice
+  does not help, the change that matters is the one between the last `dragOver` and the drop.
 - **Start a background load from a script that also stops it.** A burner started with `&` in
   Git Bash was not ended by `kill $!` (the shell's pid is not the Windows one) and kept the
   machine busy through the next runs.
