@@ -252,6 +252,94 @@ describe('Popover', () => {
     expect(port.disconnected).toBe(true);
   });
 
+  describe('when a thread is saved', () => {
+    /** Past the frame after which effects run: a save that was still to come has come. */
+    const frames = () => new Promise((resolve) => setTimeout(resolve, 120));
+    const explain = () =>
+      mountLight(
+        h(Popover, {
+          surface: fakeSurface(),
+          mode: 'explain',
+          ctx: CTX,
+          rect: RECT,
+          onClose: () => {},
+        }),
+      );
+
+    it('once per finished answer while the popover stays open, never twice', async () => {
+      const save = vi.spyOn(chatHistory, 'save');
+      const ui = await explain();
+      const first = await stream.port();
+      await first.emit({ type: 'delta', text: 'The answer.' });
+      expect(save).not.toHaveBeenCalled(); // not while it streams
+      await first.emit({ type: 'done' });
+      await frames();
+      expect(save).toHaveBeenCalledTimes(1);
+
+      const followUp = ui.query<HTMLInputElement>('input.st-question')!;
+      followUp.value = 'and then?';
+      await pressKey(followUp, 'Enter');
+      const second = await stream.port(2);
+      await second.emit({ type: 'delta', text: 'More.' });
+      await second.emit({
+        type: 'done',
+        sources: [{ url: 'https://example.com/a', title: 'A' }],
+      });
+      await frames();
+      expect(save).toHaveBeenCalledTimes(2);
+
+      // What was handed over: the same thread both times; sources only where the answer
+      // cited any; the context is the object the popover was given (the reader marks a
+      // saved context by identity).
+      const [one, two] = save.mock.calls.map(([record]) => record);
+      expect(one!.exchanges).toStrictEqual([{ question: undefined, answer: 'The answer.' }]);
+      expect(two!.exchanges).toStrictEqual([
+        { question: undefined, answer: 'The answer.' },
+        {
+          question: 'and then?',
+          answer: 'More.',
+          sources: [{ url: 'https://example.com/a', title: 'A' }],
+        },
+      ]);
+      expect(two!.id).toBe(one!.id);
+      expect(two!.createdAt).toBe(one!.createdAt);
+      expect(one).toMatchObject({ mode: 'explain', highlight: 'needle' });
+      expect(one!.ctx).toBe(CTX);
+      expect(await listThreads('conv-test')).toHaveLength(1);
+    });
+
+    it('not when the popover closes before the answer has ended', async () => {
+      const save = vi.spyOn(chatHistory, 'save');
+      const ui = await explain();
+      const port = await stream.port();
+      await port.emit({ type: 'delta', text: 'Partial' });
+
+      await ui.unmount();
+      await frames();
+
+      expect(port.aborted()).toBe(true);
+      expect(save).not.toHaveBeenCalled();
+      expect(await listThreads('conv-test')).toEqual([]);
+    });
+
+    it('not when the stream fails, and not for an answer without text', async () => {
+      const save = vi.spyOn(chatHistory, 'save');
+      await explain();
+      const failed = await stream.port();
+      await failed.emit({ type: 'delta', text: 'Partial' });
+      await failed.emit({ type: 'error', error: { kind: 'server', message: 'overloaded' } });
+      await unmountAll();
+
+      await explain();
+      const empty = await stream.port(2);
+      await empty.emit({ type: 'done' });
+      await frames();
+
+      expect(save).not.toHaveBeenCalled();
+      expect(await listThreads('conv-test')).toEqual([]);
+    });
+  });
+
   describe('a popover that closes as its answer ends', () => {
     /**
      * The last message of the stream and the close in one tick: between the two the popover

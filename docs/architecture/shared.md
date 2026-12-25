@@ -140,6 +140,27 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
 
 ## History
 
+- **A thread is saved where its stream ends, not in an effect (Kit A.1).** `start` in
+  `Popover.tsx` saves from `onDone`, the callback that `streamAsk` (`port.ts`) fires once when an
+  answer is complete. The record is built from what was fixed when the question was asked (thread
+  id, creation time, context, mode, the exchanges finished before it) and the answer text that
+  `start` collects from the deltas itself, so nothing in it is read from the component's state.
+  Until Kit A.1 the save sat in a `useEffect` on `status`. Preact runs an effect after the next
+  frame (`requestAnimationFrame`, or 35 ms when no frame comes) and drops the pending effects of
+  a component that unmounts first, so a popover closed in that gap never saved its thread:
+  Escape, or a click on the page, just as the answer ends. In real Chrome a close in the frame
+  that shows the answer as finished lost the thread 10 times of 10, first answers and follow-ups,
+  on claude.ai and in the reader; the `related` check that closes right after an answer lost one
+  in 1 to 4 of 12 runs. The other mechanism considered was to flush on close or unmount. It was
+  rejected because it keeps the save tied to the life of the component: a tab that is closed or
+  reloaded runs no cleanup, the cleanup closes over the first render and would need the latest
+  thread in a ref, and a flag would have to keep the effect and the flush from both saving.
+  `onDone` depends on no render, and one call per answer is one save. What is saved did not
+  change: the same record at the same point of the stream. A popover closed before its answer
+  ends still aborts the request and saves nothing, a failed stream and an answer without text
+  save nothing, and a surface without a history saves nothing. The outcome of the save reaches
+  the "not saved" notice only in a popover that is still there (Preact ignores a state change on
+  an unmounted component).
 - **History quota.** `chrome.storage.local` holds 10 MB and rejects a write above it (Chrome 157:
   "Resource::kQuotaBytes quota exceeded"). `saveThread` never rejects: when storage is full it
   evicts the oldest 10% of all threads through the index, retries once, then resolves `false`; the
@@ -165,6 +186,13 @@ surface and `reader.md` for the PDF reader. No line cap: a decision is written d
 - **Real-Chrome checks (`tests/chrome/`).** `pnpm check:chrome` builds, then drives the unpacked
   build over CDP, with `api.anthropic.com` intercepted in the service worker and answered by a
   canned stream (no key, no network). Not in `pnpm check`: it needs Chrome and takes minutes.
+- **A component test can put something between a message and the render (`tests/ui-harness.ts`,
+  Kit A.1).** `emit` and `unmount` wrap `act()`, which renders and runs every effect before it
+  returns, so a test written with them alone cannot see a defect that lives between the two:
+  the save lost on a fast close passed every such test. `deliver` and `unmountNow` do the same
+  without `act()`. Called together inside one `act()` they are "the stream ends and the popover
+  closes in one tick"; called outside it, Preact renders in a microtask and runs effects after
+  a frame, as in a browser (`App.test.ts` closes with Escape in that gap).
 - **Formatting is checked, not only fixed (`pnpm format:check`, Kit A).** `prettier --check .`
   runs in `pnpm check` after lint, so a commit cannot leave a file that `pnpm format` would
   change. Prettier follows `.gitignore`, so `.output/` and `.agent/` are not read.

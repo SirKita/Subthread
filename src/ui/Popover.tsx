@@ -82,7 +82,6 @@ export function Popover<C extends SurfaceContext>({
   const containerRef = useRef<HTMLDivElement>(null);
   const threadIdRef = useRef<string>(savedThread?.id ?? crypto.randomUUID());
   const createdAtRef = useRef<number>(savedThread?.createdAt ?? Date.now());
-  const streamedRef = useRef(false); // persist only threads that actually streamed here
   const [, bumpReposition] = useState(0);
   // Dragging: once dragged, dragPos (fixed top/left) wins over the anchor.
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null);
@@ -94,7 +93,11 @@ export function Popover<C extends SurfaceContext>({
   const start = async (askQuestion?: string) => {
     if (!ctx) return;
     const completed = thread; // all exchanges are complete when a submit is possible
-    streamedRef.current = true;
+    // The thread this answer belongs to, fixed now like ctx, mode and `completed`: it is saved
+    // when the stream ends (onDone), whatever the popover shows by then and even if it is gone.
+    const threadId = threadIdRef.current;
+    const createdAt = createdAtRef.current;
+    let answer = ''; // the text streamed so far: the state has it too, but only while mounted
     setStatus('waiting');
     setError(null);
     setSearching(false);
@@ -139,6 +142,7 @@ export function Popover<C extends SurfaceContext>({
     try {
       abortRef.current = streamAsk(request, {
         onDelta: (text) => {
+          answer += text;
           setSearching(false);
           setStatus('streaming');
           setThread((prev) => {
@@ -162,6 +166,28 @@ export function Popover<C extends SurfaceContext>({
             });
           }
           setStatus('done');
+          // Persist the thread here, where the stream ends, on a surface that keeps a history.
+          // Not in an effect on `status`: an effect runs after the next frame, and a popover
+          // that is closed before then (Escape as the answer ends) never runs it, which lost
+          // the thread. This callback fires once per answer (port.ts), so it saves once.
+          const history = surface.history;
+          const exchanges = [
+            ...completed,
+            { question: askQuestion, answer, ...(sources.length > 0 ? { sources } : {}) },
+          ].filter((exchange) => exchange.answer.trim() !== '');
+          if (!history || exchanges.length === 0) return;
+          const saved: ThreadRecord<C> = {
+            id: threadId,
+            createdAt,
+            updatedAt: Date.now(),
+            mode,
+            highlight: ctx.highlight,
+            ctx,
+            exchanges,
+          };
+          // A failed save only raises the notice (in a popover that is still there); the
+          // thread on screen is never touched.
+          void history.save(saved).then((stored) => setSaveFailed(!stored));
         },
         onError: (streamError) => {
           abortRef.current = null;
@@ -188,26 +214,6 @@ export function Popover<C extends SurfaceContext>({
     };
   }, []);
 
-  // Persist after each completed (or stopped-with-partial-text) exchange, but only for
-  // threads that streamed in this popover, and only on a surface that keeps a history.
-  useEffect(() => {
-    const history = surface.history;
-    if (status !== 'done' || !streamedRef.current || !ctx || !history) return;
-    const exchanges = thread.filter((exchange) => exchange.answer.trim() !== '');
-    if (exchanges.length === 0) return;
-    const saved: ThreadRecord<C> = {
-      id: threadIdRef.current,
-      createdAt: createdAtRef.current,
-      updatedAt: Date.now(),
-      mode,
-      highlight: ctx.highlight,
-      ctx,
-      exchanges,
-    };
-    // A failed save only raises the notice; the thread on screen is never touched.
-    void history.save(saved).then((stored) => setSaveFailed(!stored));
-  }, [status]);
-
   const openSavedThread = (saved: ThreadRecord<C>): void => {
     abortRef.current?.();
     abortRef.current = null;
@@ -216,7 +222,6 @@ export function Popover<C extends SurfaceContext>({
     setThread(saved.exchanges);
     threadIdRef.current = saved.id;
     createdAtRef.current = saved.createdAt;
-    streamedRef.current = false;
     // The original selection is gone. A surface that shows where the thread belongs (the
     // reader scrolls to its mark) says where that is; otherwise the edge fallback.
     setAnchor(surface.history?.reveal?.(saved) ?? null);
