@@ -6,8 +6,10 @@
 // `pnpm check:chrome`, one after the other, and stops at the first of the first four that
 // fails. The output of each step goes, untouched, to `.agent/verify/<label>/<step>.log`, and
 // `summary.json` beside them says what happened. A Chrome check that fails is run once more:
-// if it then passes it is flaky, which is recorded but does not fail the run. Stdout gets a
-// short digest, never a log. Exit code 0 on pass, 1 on fail, 2 when called wrongly.
+// if it then passes it is flaky, which is recorded but does not fail the run. A step during
+// which the machine was suspended is interrupted, not failed: it is run once more from its
+// start. Stdout gets a short digest, never a log. Exit code 0 on pass, 1 on fail, 2 when
+// called wrongly.
 //
 // Node built-ins only. The decisions and their reasons: docs/architecture/agent.md.
 import { execFileSync, spawn } from 'node:child_process';
@@ -17,11 +19,12 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { clearTimeout, setTimeout } from 'node:timers';
+import { clearInterval, setInterval } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 
 export const projectDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -35,9 +38,13 @@ export const STEPS = ['typecheck', 'lint', 'format:check', 'test'];
 export const CHROME_STEP = 'check:chrome';
 /** How many lines of a failure the digest shows. */
 export const EXCERPT_LINES = 30;
-/** A step that runs longer than this is killed and counts as failed. */
+/** A step that runs longer than this, asleep time not counted, is killed and counts as failed. */
 const STEP_TIMEOUT_MS = 15 * 60_000;
 const CHROME_TIMEOUT_MS = 45 * 60_000;
+/** How often a running step checks the clock. */
+export const HEARTBEAT_MS = 5_000;
+/** A heartbeat this late, or later, means the machine was suspended meanwhile. */
+export const SUSPEND_LATE_MS = 60_000;
 
 const USAGE = 'Usage: node scripts/agent/verify.mjs --label <name> [--skip-chrome]';
 
@@ -63,6 +70,9 @@ export function parseArgs(argv) {
 /** The file a step's output goes to: `check:chrome` is `check-chrome.log`. */
 export const logName = (step) => step.replace(/[^A-Za-z0-9._-]+/g, '-') + '.log';
 
+/** Where the log of a run goes that a suspend interrupted, so the rerun does not overwrite it. */
+export const interruptedLogName = (step) => logName(step).replace(/\.log$/, '.interrupted.log');
+
 /** The summary as it stands before the first step: every key present, the result not yet earned. */
 export function newSummary({ label, sha, branch, dirty, startedAt }) {
   return {
@@ -73,9 +83,75 @@ export function newSummary({ label, sha, branch, dirty, startedAt }) {
     startedAt,
     endedAt: null,
     steps: [],
+    suspends: [],
     chrome: { ran: false, chromeVersion: null, reruns: 0, flaky: [], failed: [] },
     result: 'fail',
   };
+}
+
+/**
+ * The time of one running step, kept from its heartbeats. `tick(now)` is called for every
+ * heartbeat and once more when the step ends, with the wall clock in milliseconds; a heartbeat
+ * is expected `interval` after the one before it. One that arrives `late` or more after that
+ * means the machine was suspended in between: `suspend` is then `{ at, gapMs }`, the moment it
+ * was noticed and how late the heartbeat was, which is about how long the machine slept.
+ * `awakeMs` is the time the step has had: a suspend adds one interval to it, never the gap,
+ * so `expired` (the awake time has reached `limitMs`) cannot come from sleeping.
+ */
+export function awakeClock({ start, limitMs, interval = HEARTBEAT_MS, late = SUSPEND_LATE_MS }) {
+  let last = start;
+  let awakeMs = 0;
+  return {
+    tick(now) {
+      // A clock that was set back gives no time at all, not a negative one.
+      const elapsed = Math.max(0, now - last);
+      last = now;
+      const gapMs = elapsed - interval;
+      const suspended = gapMs >= late;
+      awakeMs += suspended ? interval : elapsed;
+      return {
+        suspend: suspended ? { at: new Date(now).toISOString(), gapMs } : null,
+        awakeMs,
+        expired: awakeMs >= limitMs,
+      };
+    },
+  };
+}
+
+/**
+ * A step's entry in summary.json, from its run (`first`) and, when a suspend interrupted that
+ * one, from the run that was started in its place (`again`). `exitCode` and `ms` are those of
+ * the run that counts; `firstRun` keeps what the interrupted one ended with.
+ */
+export function stepRecord(first, again = null) {
+  const counted = again ?? first;
+  const outcome = (run) => ({
+    exitCode: run.exitCode,
+    ms: run.ms,
+    ...(run.timedOut ? { timedOut: true } : {}),
+  });
+  return {
+    name: first.name,
+    ...outcome(counted),
+    interrupted: (first.suspends ?? []).length > 0,
+    rerun: again !== null,
+    ...(again ? { firstRun: outcome(first) } : {}),
+  };
+}
+
+/**
+ * The rule for a suspend. `once()` runs the step and resolves `{ name, exitCode, ms, suspends }`.
+ * A run during which the machine was suspended is interrupted, whatever it ended with: the
+ * step is run once more from its start, and that run decides, interrupted itself or not.
+ * `before()` is called ahead of each run, `interrupted(first)` between the two.
+ */
+export async function sleepSafe(once, { before = () => {}, interrupted = () => {} } = {}) {
+  before();
+  const first = await once();
+  if ((first.suspends ?? []).length === 0) return stepRecord(first);
+  interrupted(first);
+  before();
+  return stepRecord(first, await once());
 }
 
 /** What a suite is called in the lists when it broke outside any check. */
@@ -183,7 +259,8 @@ export function digest(summary, excerpts) {
   for (const step of summary.steps) {
     const seconds = (step.ms / 1000).toFixed(1).padStart(6);
     const status = step.timedOut ? 'fail (timed out)' : step.exitCode === 0 ? 'pass' : 'fail';
-    lines.push(`  ${step.name.padEnd(width)}  ${status.padEnd(4)}  ${seconds}s`.trimEnd());
+    const note = step.interrupted ? '  interrupted by sleep, rerun' : '';
+    lines.push(`  ${step.name.padEnd(width)}  ${status.padEnd(4)}  ${seconds}s${note}`.trimEnd());
   }
   for (const title of summary.chrome.flaky) lines.push(`  FLAKY (passed when run again): ${title}`);
   for (const { heading, lines: body } of excerpts) {
@@ -227,14 +304,19 @@ function killTree(pid) {
 }
 
 /**
- * Runs one step and resolves `{ name, exitCode, ms }` when it has ended. `command` is a
- * command line for the shell (a pnpm script) or `[file, args]` for a program started directly.
- * Stdout and stderr go straight into the log file: the child writes to it itself.
+ * One run of a step: resolves `{ name, exitCode, ms, suspends }` when it has ended. `command`
+ * is a command line for the shell (a pnpm script) or `[file, args]` for a program started
+ * directly. Stdout and stderr go straight into the log file: the child writes to it itself.
+ * A heartbeat keeps the step's time (`awakeClock`): it ends a step whose awake time has run
+ * out and tells `onSuspend` of every suspend it notices. `ms` is by the wall clock, so for a
+ * run that was suspended it includes the time asleep.
  */
-export function runStep(name, command, dir, timeoutMs) {
+function runOnce(name, command, dir, timeoutMs, { onSuspend, now }) {
   const logFile = resolve(dir, logName(name));
   const log = openSync(logFile, 'w');
-  const started = Date.now();
+  const started = now();
+  const clock = awakeClock({ start: started, limitMs: timeoutMs });
+  const suspends = [];
   // Logs are read as text: ask the tools for no colour codes. FORCE_COLOR would overrule that.
   const env = { ...process.env, NO_COLOR: '1' };
   delete env.FORCE_COLOR;
@@ -248,14 +330,27 @@ export function runStep(name, command, dir, timeoutMs) {
   return new Promise((done) => {
     let settled = false;
     let timedOut = false;
-    let timer = null;
+    let heartbeat = null;
+    /** Reads the clock once; true when the step's awake time has run out. */
+    const beat = () => {
+      const { suspend, expired } = clock.tick(now());
+      if (suspend) {
+        suspends.push({ ...suspend, step: name });
+        onSuspend({ ...suspend, step: name });
+      }
+      return expired;
+    };
     const finish = (exitCode, note) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearInterval(heartbeat);
+      // After a wake-up the child's end can be heard before the heartbeat that was due: the
+      // end of the step counts as one, so a suspend just before it is not missed.
+      beat();
       closeSync(log);
       if (note) appendFileSync(logFile, `\n[verify] ${note}\n`);
-      done({ name, exitCode, ms: Date.now() - started, ...(timedOut ? { timedOut: true } : {}) });
+      const ms = now() - started;
+      done({ name, exitCode, ms, ...(timedOut ? { timedOut: true } : {}), suspends });
     };
     // pnpm is `pnpm.cmd` on Windows, and Node refuses to start a .cmd file without a shell.
     // The command line is one fixed string, so there is nothing for the shell to misread.
@@ -263,26 +358,58 @@ export function runStep(name, command, dir, timeoutMs) {
       typeof command === 'string'
         ? spawn(command, { ...options, shell: true })
         : spawn(command[0], command[1], options);
-    timer = setTimeout(() => {
+    // No timer for the limit itself: one set for 15 minutes fires the moment a machine that
+    // slept longer wakes up. The heartbeat adds up the time the step really had.
+    heartbeat = setInterval(() => {
+      if (!beat() || timedOut) return;
       timedOut = true;
       killTree(child.pid);
-    }, timeoutMs);
+    }, HEARTBEAT_MS);
     child.on('error', (error) => finish(1, `could not start: ${error.message}`));
     child.on('close', (code) =>
       finish(
         timedOut ? 1 : (code ?? 1),
-        timedOut ? `killed after ${Math.round(timeoutMs / 60_000)} minutes` : '',
+        timedOut
+          ? `killed after ${Math.round(timeoutMs / 60_000)} minutes, time asleep not counted`
+          : '',
       ),
     );
   });
 }
 
+/**
+ * Runs one step and resolves its entry for summary.json (`stepRecord`) when it has ended. A
+ * run that a suspend interrupted keeps its log as `<step>.interrupted.log`, and the step is
+ * run once more from its start (`sleepSafe`). `before()` is called ahead of each run,
+ * `onSuspend` hears of every suspend as it is noticed, and `now` is the clock (another one
+ * than `Date.now` only to try this out without putting a machine to sleep).
+ */
+export function runStep(name, command, dir, timeoutMs, options = {}) {
+  const { before, onSuspend = () => {}, now = Date.now } = options;
+  return sleepSafe(() => runOnce(name, command, dir, timeoutMs, { onSuspend, now }), {
+    before,
+    interrupted: (first) => {
+      const kept = resolve(dir, interruptedLogName(name));
+      rmSync(kept, { force: true });
+      renameSync(resolve(dir, logName(name)), kept);
+      const asleep = first.suspends.reduce((sum, suspend) => sum + suspend.gapMs, 0);
+      appendFileSync(
+        kept,
+        `\n[verify] the machine was suspended while this ran (${first.suspends.length} time(s), ` +
+          `${Math.round(asleep / 1000)} s in all); it ended with exit code ${first.exitCode} ` +
+          `and is run again from its start\n`,
+      );
+    },
+  });
+}
+
 /** The Chrome step with the flake rule. Fills `summary.chrome`; returns nothing. */
-async function runChrome(summary, dir, excerpts, save) {
+async function runChrome(summary, dir, excerpts, save, onSuspend) {
   const chromeLog = () => readFileSync(resolve(dir, logName(CHROME_STEP)), 'utf8');
-  // A result left by an earlier run must not be taken for this one's.
-  rmSync(lastRunFile, { force: true });
-  const step = await runStep(CHROME_STEP, `pnpm ${CHROME_STEP}`, dir, CHROME_TIMEOUT_MS);
+  // A result left by an earlier run, or by one that a suspend interrupted, must not be taken
+  // for this one's: the file goes before every run.
+  const fresh = { before: () => rmSync(lastRunFile, { force: true }), onSuspend };
+  const step = await runStep(CHROME_STEP, `pnpm ${CHROME_STEP}`, dir, CHROME_TIMEOUT_MS, fresh);
   summary.steps.push(step);
   summary.chrome.ran = true;
   const first = readJson(lastRunFile);
@@ -306,10 +433,9 @@ async function runChrome(summary, dir, excerpts, save) {
 
   const reruns = {};
   for (const { suite, args } of rerunPlan(failures)) {
-    rmSync(lastRunFile, { force: true });
     // No rebuild: the runner itself, against the build the first run made.
     const runner = [process.execPath, [resolve(projectDir, 'tests/chrome/run.mjs'), ...args]];
-    summary.steps.push(await runStep(`rerun ${suite}`, runner, dir, CHROME_TIMEOUT_MS));
+    summary.steps.push(await runStep(`rerun ${suite}`, runner, dir, CHROME_TIMEOUT_MS, fresh));
     reruns[suite] = readJson(lastRunFile);
     if (reruns[suite]) {
       writeFileSync(
@@ -357,12 +483,17 @@ export async function main(argv) {
   const save = () =>
     writeFileSync(resolve(dir, 'summary.json'), JSON.stringify(summary, null, 2) + '\n');
   save();
+  // A suspend is written down when it is noticed, not when its step has ended.
+  const onSuspend = (suspend) => {
+    summary.suspends.push(suspend);
+    save();
+  };
 
   const excerpts = [];
   try {
     let passed = true;
     for (const name of STEPS) {
-      const step = await runStep(name, `pnpm ${name}`, dir, STEP_TIMEOUT_MS);
+      const step = await runStep(name, `pnpm ${name}`, dir, STEP_TIMEOUT_MS, { onSuspend });
       summary.steps.push(step);
       save();
       if (step.exitCode === 0) continue;
@@ -373,7 +504,7 @@ export async function main(argv) {
       });
       break;
     }
-    if (passed && !args.skipChrome) await runChrome(summary, dir, excerpts, save);
+    if (passed && !args.skipChrome) await runChrome(summary, dir, excerpts, save, onSuspend);
     summary.result = resultOf(summary, args);
   } catch (error) {
     summary.result = 'fail';

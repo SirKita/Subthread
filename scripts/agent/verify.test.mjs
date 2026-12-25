@@ -1,19 +1,25 @@
 // The parts of scripts/agent/verify.mjs that decide something without running anything: the
-// arguments, the flake rule, the digest and the shape of summary.json.
+// arguments, the flake rule, the rule for a suspend, the digest and the shape of summary.json.
 import { describe, expect, it } from 'vitest';
 import {
+  awakeClock,
   chromeFailures,
   classify,
   digest,
   excerpt,
   EXCERPT_LINES,
   flakyRecord,
+  HEARTBEAT_MS,
+  interruptedLogName,
   logName,
   newSummary,
   parseArgs,
   rerunPlan,
   resultOf,
+  sleepSafe,
+  stepRecord,
   STEPS,
+  SUSPEND_LATE_MS,
   suiteTitle,
 } from './verify.mjs';
 
@@ -73,6 +79,247 @@ describe('logName', () => {
     expect(logName('check:chrome')).toBe('check-chrome.log');
     expect(logName('rerun reader')).toBe('rerun-reader.log');
   });
+
+  it('has a second name for the log of a run that a suspend interrupted', () => {
+    expect(interruptedLogName('test')).toBe('test.interrupted.log');
+    expect(interruptedLogName('check:chrome')).toBe('check-chrome.interrupted.log');
+    expect(interruptedLogName('rerun reader')).toBe('rerun-reader.interrupted.log');
+  });
+});
+
+const START = Date.parse('2026-12-25T05:00:00.000Z');
+const MINUTE = 60_000;
+/** A clock the test moves by hand, and the clock of a step that reads it. */
+const run = (limitMs = 15 * MINUTE) => {
+  let now = START;
+  const clock = awakeClock({ start: START, limitMs });
+  return {
+    /** The next heartbeat arrives `ms` after the one before it. */
+    after: (ms) => clock.tick((now += ms)),
+    /** `count` heartbeats on time; the last one's answer. */
+    onTime: (count) => {
+      let last = null;
+      for (let i = 0; i < count; i++) last = clock.tick((now += HEARTBEAT_MS));
+      return last;
+    },
+  };
+};
+
+describe('awakeClock: a suspend, told from a late heartbeat', () => {
+  it('the heartbeat is five seconds and a suspend is one that comes a minute late', () => {
+    expect(HEARTBEAT_MS).toBe(5_000);
+    expect(SUSPEND_LATE_MS).toBe(60_000);
+  });
+
+  it('heartbeats on time are no suspend', () => {
+    const step = run();
+    expect(step.onTime(100)).toEqual({ suspend: null, awakeMs: 500_000, expired: false });
+  });
+
+  it('a heartbeat 60 s late is a suspend, with the time it was noticed and how late it was', () => {
+    const step = run();
+    step.onTime(3);
+    expect(step.after(HEARTBEAT_MS + SUSPEND_LATE_MS).suspend).toEqual({
+      at: '2026-12-25T05:01:20.000Z',
+      gapMs: 60_000,
+    });
+  });
+
+  it('a heartbeat a millisecond short of that is a busy machine, not a suspend', () => {
+    const step = run();
+    expect(step.after(HEARTBEAT_MS + SUSPEND_LATE_MS - 1).suspend).toBeNull();
+    // And the time it took counts as time the step had.
+    expect(step.after(HEARTBEAT_MS).awakeMs).toBe(2 * HEARTBEAT_MS + SUSPEND_LATE_MS - 1);
+  });
+
+  it('a night asleep is one suspend, and the gap is the night', () => {
+    const step = run();
+    step.onTime(2);
+    const { suspend } = step.after(HEARTBEAT_MS + 8 * 60 * MINUTE);
+    expect(suspend.gapMs).toBe(8 * 60 * MINUTE);
+    expect(step.onTime(1).suspend).toBeNull(); // the next one is on time again
+  });
+
+  it('every suspend of a step is reported, each once', () => {
+    const step = run();
+    const seen = [
+      step.after(HEARTBEAT_MS + 2 * MINUTE),
+      step.onTime(1),
+      step.after(HEARTBEAT_MS + 5 * MINUTE),
+    ].map((tick) => tick.suspend?.gapMs ?? null);
+    expect(seen).toEqual([2 * MINUTE, null, 5 * MINUTE]);
+  });
+
+  it('the end of the step counts as a heartbeat: a suspend just before it is not missed', () => {
+    const step = run();
+    step.onTime(1);
+    // The child's end is heard 3 s after the last heartbeat: nothing.
+    expect(step.after(3_000).suspend).toBeNull();
+    // It is heard after a sleep of ten minutes, before the heartbeat that was due.
+    expect(step.after(HEARTBEAT_MS + 10 * MINUTE).suspend.gapMs).toBe(10 * MINUTE);
+  });
+
+  it('a clock that was set back is not a suspend and takes no time away', () => {
+    const step = run();
+    step.onTime(4);
+    expect(step.after(-3 * MINUTE)).toEqual({ suspend: null, awakeMs: 20_000, expired: false });
+    expect(step.onTime(1).awakeMs).toBe(25_000);
+  });
+});
+
+describe('awakeClock: the time limit counts awake time only', () => {
+  const LIMIT = 15 * MINUTE;
+  const BEATS = LIMIT / HEARTBEAT_MS;
+
+  it('a step that runs past its limit awake has expired, and not a heartbeat sooner', () => {
+    const step = run(LIMIT);
+    expect(step.onTime(BEATS - 1)).toEqual({
+      suspend: null,
+      awakeMs: LIMIT - HEARTBEAT_MS,
+      expired: false,
+    });
+    expect(step.onTime(1)).toEqual({ suspend: null, awakeMs: LIMIT, expired: true });
+  });
+
+  it('waking up never ends a step: hours asleep add one heartbeat to its time', () => {
+    const step = run(LIMIT);
+    step.onTime(1);
+    const woke = step.after(HEARTBEAT_MS + 9 * 60 * MINUTE);
+    expect(woke.suspend.gapMs).toBe(9 * 60 * MINUTE);
+    expect(woke.awakeMs).toBe(2 * HEARTBEAT_MS);
+    expect(woke.expired).toBe(false);
+  });
+
+  it('the time before and after a suspend adds up to the limit', () => {
+    const step = run(LIMIT);
+    // Ten minutes awake, an hour asleep: the step has 295 s left, which is 59 heartbeats.
+    step.onTime((10 * MINUTE) / HEARTBEAT_MS);
+    expect(step.after(HEARTBEAT_MS + 60 * MINUTE).awakeMs).toBe(10 * MINUTE + HEARTBEAT_MS);
+    expect(step.onTime(58).expired).toBe(false);
+    expect(step.onTime(1)).toEqual({ suspend: null, awakeMs: LIMIT, expired: true });
+  });
+
+  it('several short sleeps do not add up to a timeout either', () => {
+    const step = run(LIMIT);
+    const ticks = Array.from({ length: 50 }, () => step.after(HEARTBEAT_MS + 2 * MINUTE));
+    expect(ticks.every((tick) => tick.suspend !== null)).toBe(true);
+    expect(ticks.at(-1)).toMatchObject({ awakeMs: 50 * HEARTBEAT_MS, expired: false });
+  });
+
+  it('takes the interval and the lateness it is given', () => {
+    const clock = awakeClock({ start: 0, limitMs: 100, interval: 10, late: 30 });
+    expect(clock.tick(39).suspend).toBeNull();
+    expect(clock.tick(79).suspend).toEqual({ at: '1970-01-01T00:00:00.079Z', gapMs: 30 });
+    expect(clock.tick(118)).toEqual({ suspend: null, awakeMs: 88, expired: false });
+    expect(clock.tick(130)).toEqual({ suspend: null, awakeMs: 100, expired: true });
+  });
+});
+
+describe('stepRecord and sleepSafe: the rule for a step that a suspend interrupted', () => {
+  const suspend = { at: '2026-12-25T05:20:00.000Z', gapMs: 3_600_000, step: 'test' };
+  const ran = (exitCode, ms, suspends = [], more = {}) => ({
+    name: 'test',
+    exitCode,
+    ms,
+    suspends,
+    ...more,
+  });
+  /** A step whose runs end as listed, and how often it and `before` were called. */
+  const scripted = (...runs) => {
+    const calls = { once: 0, before: 0, interrupted: [] };
+    const options = {
+      before: () => calls.before++,
+      interrupted: (first) => calls.interrupted.push(first),
+    };
+    return { calls, result: sleepSafe(async () => runs[calls.once++], options) };
+  };
+
+  it('a step no suspend touched is its one run', () => {
+    expect(stepRecord(ran(0, 1200))).toEqual({
+      name: 'test',
+      exitCode: 0,
+      ms: 1200,
+      interrupted: false,
+      rerun: false,
+    });
+    expect(stepRecord(ran(1, 900_000, [], { timedOut: true }))).toEqual({
+      name: 'test',
+      exitCode: 1,
+      ms: 900_000,
+      timedOut: true,
+      interrupted: false,
+      rerun: false,
+    });
+  });
+
+  it('an interrupted step carries the result of its rerun, and keeps what the first run was', () => {
+    expect(stepRecord(ran(1, 3_700_000, [suspend]), ran(0, 12_000))).toEqual({
+      name: 'test',
+      exitCode: 0,
+      ms: 12_000,
+      interrupted: true,
+      rerun: true,
+      firstRun: { exitCode: 1, ms: 3_700_000 },
+    });
+  });
+
+  it('runs a step once when the machine stayed awake', async () => {
+    const { calls, result } = scripted(ran(1, 500));
+    expect(await result).toMatchObject({ exitCode: 1, interrupted: false, rerun: false });
+    expect(calls).toEqual({ once: 1, before: 1, interrupted: [] });
+  });
+
+  it('interrupted and failed, then passes when run again: a pass, listed as interrupted', async () => {
+    const first = ran(1, 3_700_000, [suspend]);
+    const { calls, result } = scripted(first, ran(0, 12_000));
+    expect(await result).toMatchObject({ exitCode: 0, ms: 12_000, interrupted: true, rerun: true });
+    expect(calls).toEqual({ once: 2, before: 2, interrupted: [first] });
+  });
+
+  it('interrupted is interrupted whatever the exit code: a run that passed is run again too', async () => {
+    const { calls, result } = scripted(ran(0, 3_700_000, [suspend]), ran(0, 12_000));
+    expect(await result).toMatchObject({ exitCode: 0, interrupted: true, rerun: true });
+    expect(calls.once).toBe(2);
+  });
+
+  it('fails when run again: a failure like any other', async () => {
+    const { result } = scripted(ran(0, 3_700_000, [suspend]), ran(1, 9_000));
+    const record = await result;
+    expect(record).toMatchObject({ exitCode: 1, ms: 9_000, interrupted: true, rerun: true });
+    const steps = [step('typecheck'), step('lint'), step('format:check'), record];
+    const summary = { ...newSummary(started), steps, suspends: [suspend] };
+    expect(resultOf(summary, { skipChrome: true })).toBe('fail');
+  });
+
+  it('is run again once, not twice: a rerun that is interrupted itself decides', async () => {
+    const { calls, result } = scripted(
+      ran(1, 3_700_000, [suspend]),
+      ran(0, 4_000_000, [suspend]),
+      ran(1, 1),
+    );
+    expect(await result).toMatchObject({ exitCode: 0, ms: 4_000_000, rerun: true });
+    expect(calls.once).toBe(2);
+  });
+
+  it('a rerun that was killed for running too long says so', async () => {
+    const { result } = scripted(ran(0, 5_000, [suspend]), ran(1, 900_000, [], { timedOut: true }));
+    expect(await result).toEqual({
+      name: 'test',
+      exitCode: 1,
+      ms: 900_000,
+      timedOut: true,
+      interrupted: true,
+      rerun: true,
+      firstRun: { exitCode: 0, ms: 5_000 },
+    });
+  });
+
+  it('a pass after an interruption passes the run', async () => {
+    const { result } = scripted(ran(1, 3_700_000, [suspend]), ran(0, 12_000));
+    const steps = [step('typecheck'), step('lint'), step('format:check'), await result];
+    const summary = { ...newSummary(started), steps, suspends: [suspend] };
+    expect(resultOf(summary, { skipChrome: true })).toBe('pass');
+  });
 });
 
 describe('summary shape', () => {
@@ -86,6 +333,7 @@ describe('summary shape', () => {
       'startedAt',
       'endedAt',
       'steps',
+      'suspends',
       'chrome',
       'result',
     ]);
@@ -100,6 +348,7 @@ describe('summary shape', () => {
       ...started,
       endedAt: null,
       steps: [],
+      suspends: [],
       chrome: { ran: false, reruns: 0, flaky: [], failed: [] },
       result: 'fail',
     });
@@ -377,6 +626,40 @@ describe('digest', () => {
     expect(lines).toContain('  rerun reader  pass    70.0s');
     expect(lines).toContain('  FLAKY (passed when run again): recent files');
     expect(lines.at(-1)).toMatch(/^RESULT: PASS/);
+  });
+
+  it('says on its line that a step was interrupted by sleep and run again', () => {
+    const interrupted = {
+      name: 'test',
+      exitCode: 0,
+      ms: 12049,
+      interrupted: true,
+      rerun: true,
+      firstRun: { exitCode: 1, ms: 3_700_000 },
+    };
+    const plain = (name, ms) => ({ ...step(name, 0, ms), interrupted: false, rerun: false });
+    const summary = {
+      ...newSummary(started),
+      steps: [
+        plain('typecheck', 6120),
+        plain('lint', 9840),
+        plain('format:check', 7000),
+        interrupted,
+      ],
+      suspends: [{ at: '2026-12-25T06:01:40.000Z', gapMs: 3_600_000, step: 'test' }],
+      result: 'pass',
+    };
+    expect(digest(summary, [])).toEqual([
+      'verify kit-a: main 3ee7a13',
+      '  typecheck     pass     6.1s',
+      '  lint          pass     9.8s',
+      '  format:check  pass     7.0s',
+      '  test          pass    12.0s  interrupted by sleep, rerun',
+      'RESULT: PASS  (.agent/verify/kit-a/summary.json)',
+    ]);
+    // A rerun that failed is a failure, and the line still says what came before it.
+    const failed = { ...summary, steps: [{ ...interrupted, exitCode: 1 }], result: 'fail' };
+    expect(digest(failed, [])[1]).toBe('  test  fail    12.0s  interrupted by sleep, rerun');
   });
 
   it('says when a step was killed for running too long', () => {
