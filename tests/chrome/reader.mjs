@@ -1045,7 +1045,7 @@ export async function run() {
       );
       expect(
         list.some((l) => /^mixed-sizes\.pdf \| p\. 6 of 8 · /.test(l)),
-        'mixed-sizes shows p. 6 of 8',
+        'mixed-sizes shows p. 6 of 8: ' + list.find((l) => l.startsWith('mixed-sizes.pdf')),
       );
       expect(
         list.every((l) => / · (just now|\d+m ago)$/.test(l)),

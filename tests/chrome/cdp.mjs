@@ -32,6 +32,8 @@ export async function launch({
   );
   const toBrowser = child.stdio[3];
   const fromBrowser = child.stdio[4];
+  /** Resolves when the browser process has ended. */
+  const exited = new Promise((resolve) => child.once('exit', resolve));
   let stderr = '';
   child.stderr.on('data', (d) => (stderr += d));
 
@@ -358,13 +360,20 @@ export async function launch({
     return p;
   }
 
+  /**
+   * End Chrome and wait until its process is gone, so that the profile folder is free again
+   * when this returns. Chrome is asked to close first, which also ends the processes it
+   * started; it is killed only if that takes too long. On a machine under heavy load even a
+   * killed Chrome can outlive both waits: `freshDir` in harness.mjs copes with the profile
+   * that is then still held.
+   */
   async function close() {
-    try {
-      await Promise.race([send('Browser.close'), sleep(3000)]);
-    } catch {
-      /* already gone */
-    }
+    const gone = (ms) => Promise.race([exited.then(() => true), sleep(ms).then(() => false)]);
+    // The answer may never come: Chrome can be gone before it has sent it.
+    send('Browser.close').catch(() => {});
+    if (await gone(5000)) return;
     child.kill();
+    await gone(10000);
   }
 
   /**

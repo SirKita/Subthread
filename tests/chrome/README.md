@@ -170,5 +170,22 @@ and memory of reading its whole text in the background (`related`).
   on a timer should take one more sample when it stops the timer.
 - **The page cache is written in batches.** Right after a question the count of stored pages
   may be behind what has been read; wait for the number, do not read it once.
+- **A painted page has no text layer yet.** pdf.js draws the canvas first, then fetches the
+  text and attaches the whole text layer at once. `openByDrop` waits for the canvas; a drag
+  that follows at once finds no line to drag over (`TypeError … reading
+'getBoundingClientRect'`). On a quiet machine the layer is there a few milliseconds later
+  and the check wins the race; beside a CPU burner with three times as many threads as the
+  machine has, it lost one time in ten. `dragSelect` waits for the line it is asked to
+  select.
+- **A Chrome that was told to end can outlive the run by minutes.** On a machine under heavy
+  load `kill()` returns at once and the browser, with the processes it started, is still
+  there seconds later, holding its profile folder: 205 s in one measurement. `close()` waits
+  for the process to be gone, within limits; `freshDir` does not wait for a folder it cannot
+  empty but uses a sibling (`profile-reader.<time>`) for that run, and a later run removes
+  what was left. Without that, a run started right after another one, which every rerun of a
+  flaky check is, died on `EPERM` before its first check.
+- **Start a background load from a script that also stops it.** A burner started with `&` in
+  Git Bash was not ended by `kill $!` (the shell's pid is not the Windows one) and kept the
+  machine busy through the next runs.
 - If a run seems to hang for hours, check the timestamps: a laptop that went to sleep looks
   exactly like that.

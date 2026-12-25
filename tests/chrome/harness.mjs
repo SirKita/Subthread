@@ -1,6 +1,6 @@
 // Shared pieces of the real-Chrome checks: where things live, how to find Chrome, and a tiny
 // check runner that records pass, fail or skip with a few facts per check.
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,10 +22,31 @@ export const shots = resolve(workDir, 'shots');
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 
-/** A clean directory under the work dir. */
+/**
+ * A clean directory under the work dir: `name`, emptied. A folder that cannot be emptied is
+ * still in use: on a busy machine the Chrome of the run before takes minutes to end after it
+ * was told to, and until then it holds its profile (Windows answers EPERM). Waiting for that
+ * would stall a run that follows another at once, so such a folder is left alone, a sibling
+ * `name.<time>` is used for this run, and the next run that can removes what was left.
+ */
 export function freshDir(name) {
-  const dir = resolve(workDir, name);
-  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(workDir, { recursive: true });
+  const remove = (dir) => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      if (!['EPERM', 'EBUSY', 'ENOTEMPTY', 'EACCES'].includes(error.code)) throw error;
+      return false;
+    }
+  };
+  // Siblings that earlier runs left behind, now free.
+  for (const entry of readdirSync(workDir)) {
+    if (entry.startsWith(`${name}.`) && /^\d+$/.test(entry.slice(name.length + 1))) {
+      remove(resolve(workDir, entry));
+    }
+  }
+  const dir = resolve(workDir, remove(resolve(workDir, name)) ? name : `${name}.${Date.now()}`);
   mkdirSync(dir, { recursive: true });
   return dir;
 }

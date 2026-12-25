@@ -18,7 +18,7 @@ import {
   sleep,
   workDir,
 } from './harness.mjs';
-import { clickText, goToPage, mounted, openByDrop, rendered } from './reader-page.mjs';
+import { clickText, goToPage, longLines, mounted, openByDrop, rendered } from './reader-page.mjs';
 import {
   ANSWER,
   answerEvents,
@@ -129,11 +129,18 @@ export async function run() {
       reader.evaluate(
         `new Promise((resolve, reject) => { const open = indexedDB.open('subthread-reader'); open.onerror = () => reject(open.error); open.onsuccess = () => { const db = open.result; const get = db.transaction('pageText').objectStore('pageText').getAll(); get.onsuccess = () => { db.close(); const doc = location.hash.replace('#doc=', ''); const own = get.result.filter((r) => r.docId === doc); resolve({ pages: own.length, chars: own.reduce((sum, r) => sum + r.text.length, 0), scanned: own.filter((r) => !r.hasText).length }); }; }; })`,
       );
-    /** The index, among the long lines of a page, of the line that has `word`. */
-    const lineWith = (pageNumber, word) =>
-      reader.evaluate(
-        `[...document.querySelectorAll('.pdfViewer .page[data-page-number="${pageNumber}"] .textLayer span')].filter((s) => s.textContent.trim().length > 30).findIndex((s) => s.textContent.includes(${JSON.stringify(word)}))`,
-      );
+    /**
+     * The index, among the long lines of a page, of the line that has `word`. Waits for the
+     * line: the text layer of a page comes after its canvas (see dragSelect).
+     */
+    const lineWith = async (pageNumber, word) => {
+      const index = `${longLines(pageNumber)}.findIndex((s) => s.textContent.includes(${JSON.stringify(word)}))`;
+      await reader.waitFor(`${index} >= 0`, {
+        timeout: 20000,
+        label: `a line with "${word}" in the text layer of page ${pageNumber}`,
+      });
+      return reader.evaluate(index);
+    };
     const toPage = async (n) => {
       await goToPage(reader, n);
       await reader.waitFor(

@@ -40,6 +40,10 @@ export async function clickText(page, selector, text) {
 }
 export const clickTitle = (page, title) => clickText(page, '.rd-toolbar button', title);
 
+/** The long lines of a page's text layer, as an expression for the page: the lines to select. */
+export const longLines = (pageNumber) =>
+  `[...document.querySelectorAll('.pdfViewer .page[data-page-number="${pageNumber}"] .textLayer span')].filter((s) => s.textContent.trim().length > 30)`;
+
 export async function goToPage(page, n) {
   await page.click('.rd-page-input');
   await page.type(String(n));
@@ -49,10 +53,20 @@ export async function goToPage(page, n) {
 /**
  * Select one line of page text with a real mouse drag: the `spanIndex`-th long line of page
  * `pageNumber`, which must be on screen. Returns where the drag went and the line's text.
+ *
+ * Waits for that line first. A painted page (what `openByDrop` and `rendered` wait for) has no
+ * text layer yet: pdf.js fetches the text after the canvas is drawn and attaches the layer
+ * when all of it is there, some 30 ms later on a quiet machine and much later on a busy one.
  */
 export async function dragSelect(page, spanIndex, pageNumber = 1) {
+  const lines = longLines(pageNumber);
+  await page.waitFor(`${lines}.length > ${spanIndex}`, {
+    timeout: 20000,
+    interval: 20,
+    label: `line ${spanIndex + 1} in the text layer of page ${pageNumber}`,
+  });
   const line = await page.evaluate(`(() => {
-  const spans = [...document.querySelectorAll('.pdfViewer .page[data-page-number="${pageNumber}"] .textLayer span')].filter((s) => s.textContent.trim().length > 30);
+  const spans = ${lines};
   const b = spans[${spanIndex}].getBoundingClientRect();
   return { x1: b.left + 2, x2: b.right - 2, y: b.top + b.height / 2, text: spans[${spanIndex}].textContent };
 })()`);
