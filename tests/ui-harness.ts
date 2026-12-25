@@ -68,6 +68,11 @@ export interface FakePort {
   aborted(): boolean;
   /** Deliver a background message for this port's request, inside act(). */
   emit(message: Unstamped<BackgroundToContent>): Promise<void>;
+  /**
+   * The same without act(): when it returns the UI has heard the message and has neither
+   * rendered nor run an effect, so a test can put something between the two.
+   */
+  deliver(message: Unstamped<BackgroundToContent>): void;
 }
 
 /**
@@ -89,11 +94,11 @@ export function installFakeStream() {
       onDisconnect: { addListener: () => {} },
       ask: () => port.posted[0] as AskMessage,
       aborted: () => port.posted.some((message) => (message as { type?: string }).type === 'abort'),
-      emit: (message) =>
-        act(() => {
-          const stamped = { ...message, requestId: port.ask().requestId };
-          for (const listener of listeners) listener(stamped);
-        }),
+      deliver: (message) => {
+        const stamped = { ...message, requestId: port.ask().requestId };
+        for (const listener of listeners) listener(stamped);
+      },
+      emit: (message) => act(() => port.deliver(message)),
     };
     ports.push(port);
     return port;
@@ -123,6 +128,8 @@ export interface Mounted {
   root: ShadowRoot | HTMLElement;
   query<T extends Element = HTMLElement>(selector: string): T | null;
   unmount(): Promise<void>;
+  /** The same at once and without act(): what a close does to a popover, for a test to time. */
+  unmountNow(): void;
 }
 
 const mounted: Mounted[] = [];
@@ -138,11 +145,14 @@ async function mount(vnode: ComponentChild, inShadowHost: boolean): Promise<Moun
   const handle: Mounted = {
     root: shadow ?? container,
     query: (selector) => container.querySelector(selector),
-    async unmount() {
+    unmountNow() {
       if (!live) return;
       live = false;
-      await act(() => render(null, container));
+      render(null, container);
       outer.remove();
+    },
+    async unmount() {
+      await act(() => handle.unmountNow());
     },
   };
   mounted.push(handle);

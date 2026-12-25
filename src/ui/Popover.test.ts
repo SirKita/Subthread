@@ -12,8 +12,11 @@ import {
   mountLight,
   pressKey,
   unmountAll,
+  type FakePort,
+  type Mounted,
 } from '../../tests/ui-harness';
 import { limitStorage } from '../../tests/quota';
+import { chatHistory } from '../lib/history/chat-history';
 import { listThreads } from '../lib/history/store';
 import { Popover } from './Popover';
 import type { Surface } from './surface';
@@ -247,6 +250,74 @@ describe('Popover', () => {
     await ui.unmount();
     expect(port.aborted()).toBe(true);
     expect(port.disconnected).toBe(true);
+  });
+
+  describe('a popover that closes as its answer ends', () => {
+    /**
+     * The last message of the stream and the close in one tick: between the two the popover
+     * neither renders nor runs an effect.
+     */
+    const endAndClose = (port: FakePort, ui: Mounted) =>
+      act(() => {
+        port.deliver({ type: 'done' });
+        ui.unmountNow(); // what App does on close
+      });
+
+    it('saves the thread once when the first answer ends', async () => {
+      const save = vi.spyOn(chatHistory, 'save');
+      const ui = await mountLight(
+        h(Popover, {
+          surface: fakeSurface(),
+          mode: 'explain',
+          ctx: CTX,
+          rect: RECT,
+          onClose: () => {},
+        }),
+      );
+      const port = await stream.port();
+      await port.emit({ type: 'delta', text: 'The answer.' });
+
+      await endAndClose(port, ui);
+
+      expect(save).toHaveBeenCalledTimes(1);
+      await vi.waitFor(async () =>
+        expect(await listThreads('conv-test')).toMatchObject([
+          { mode: 'explain', highlight: 'needle', exchanges: [{ answer: 'The answer.' }] },
+        ]),
+      );
+    });
+
+    it('saves the thread once more when a follow-up ends', async () => {
+      const save = vi.spyOn(chatHistory, 'save');
+      const ui = await mountLight(
+        h(Popover, {
+          surface: fakeSurface(),
+          mode: 'explain',
+          ctx: CTX,
+          rect: RECT,
+          onClose: () => {},
+        }),
+      );
+      const first = await stream.port();
+      await first.emit({ type: 'delta', text: 'The answer.' });
+      await first.emit({ type: 'done' });
+      await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+      const followUp = ui.query<HTMLInputElement>('input.st-question')!;
+      followUp.value = 'and then?';
+      await pressKey(followUp, 'Enter');
+      const second = await stream.port(2);
+      await second.emit({ type: 'delta', text: 'More.' });
+
+      await endAndClose(second, ui);
+
+      expect(save).toHaveBeenCalledTimes(2);
+      // One thread, saved again with the second exchange: not a second thread.
+      await vi.waitFor(async () =>
+        expect(await listThreads('conv-test')).toMatchObject([
+          { exchanges: [{ answer: 'The answer.' }, { question: 'and then?', answer: 'More.' }] },
+        ]),
+      );
+    });
   });
 });
 

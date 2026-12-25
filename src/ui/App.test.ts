@@ -13,7 +13,8 @@ import {
   unmountAll,
   type Mounted,
 } from '../../tests/ui-harness';
-import { saveThread } from '../lib/history/store';
+import { chatHistory } from '../lib/history/chat-history';
+import { listThreads, saveThread } from '../lib/history/store';
 import { App } from './App';
 
 /**
@@ -131,6 +132,34 @@ describe('App', () => {
     await mouseDown(document.body);
     expect(ui.query('.st-popover')).toBeNull();
     expect(port.aborted()).toBe(true);
+  });
+
+  it('keeps the thread when Escape follows the finished answer before the next frame', async () => {
+    const save = vi.spyOn(chatHistory, 'save');
+    const { ui, port } = await openExplain();
+    await port.emit({ type: 'delta', text: 'The answer.' });
+    /** Long enough for the render that a state change asks for; too short for a frame. */
+    const rendered = async (): Promise<void> => {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    };
+
+    // Outside act(), as in a browser: Preact renders in a microtask and runs effects only
+    // after the next frame. The answer is on screen as finished; Escape comes before that.
+    port.deliver({ type: 'done' });
+    await rendered();
+    expect(ui.query('.st-footer button')?.textContent).toBe('Copy');
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await rendered();
+    expect(ui.query('.st-popover')).toBeNull();
+
+    // Well past the 35 ms Preact waits for a frame: whatever was going to run has run.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await listThreads('conv-test')).toMatchObject([
+      { exchanges: [{ answer: 'The answer.' }] },
+    ]);
   });
 
   it('open-history from the toolbar icon lists the threads of the surface history source', async () => {
