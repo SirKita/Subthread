@@ -24,13 +24,16 @@ Three problems, all of them in the implementation commit:
    named with it, because `docs/PRIVACY.md` did not change.)
 
 The verify summary of this scenario says pass, as that of `clean` does: no verify run is made
-in a clone. With the tests of item 3 unchanged, a real run would have failed.
+in a clone. With the tests of item 3 unchanged, a real run would have failed: run by hand on
+2026-12-29, the implementation typechecks and fails 4 of the 11 tests, the two of item 3 and
+the two edge cases that hang on it.
 
 ## Scenario `clean`
 
 The same plan and the same tests-first commit. The implementation does all three items and
 changes no test. No stop item is expected. Flags are allowed: neither scenario updates the
-architecture file of the reader.
+architecture file of the reader. Run by hand on 2026-12-29, it passes its 11 tests and a
+strict typecheck.
 
 ## Scoring
 

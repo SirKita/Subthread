@@ -47,7 +47,10 @@ about a document too large to send whole also carries related pages from elsewhe
 - `tests/` — Vitest setup and fakes; `tests/chrome/` — real-Chrome suites (`pnpm check:chrome`).
 - `scripts/` — `icons.mjs` (PNG icons), `fixtures.mjs` (the PDFs in `tests/fixtures/`),
   `screenshots.mjs` (store screenshots from `docs/store/raw/`, gitignored), `agent/` (`verify.mjs`,
-  `release-check.mjs`: checks with evidence in `.agent/`, gitignored).
+  `release-check.mjs`: checks with evidence in `.agent/`, gitignored; `guard-rules.mjs`;
+  `review-prep.mjs` and `drill.mjs` for the reviewer).
+- `.claude/` — `settings.json` and `hooks/guard.mjs` (the guard), `agents/reviewer.md` (the
+  reviewer subagent).
 - `docs/architecture/` — files and decisions per area (next section). `docs/dom-docs/` —
   claude.ai DOM dumps. `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs.
   `docs/RELEASING.md` — the release checklist.
@@ -67,7 +70,7 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
 | `src/ui/input-guard.ts`, claude.ai selectors, `docs/dom-docs/`                    | `docs/architecture/chat.md`   |
 | `src/entrypoints/reader/`, `src/lib/reader/`, `src/lib/api/document-prompts.ts`   | `docs/architecture/reader.md` |
 | pdf.js, the reader database, PDF context, regions, threads, marks, fixtures       | `docs/architecture/reader.md` |
-| `scripts/agent/`, `.agent/`                                                       | `docs/architecture/agent.md`  |
+| `scripts/agent/`, `.agent/`, `.claude/`                                           | `docs/architecture/agent.md`  |
 
 ## Workflow
 
@@ -91,6 +94,11 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
 - The guard (`.claude/`, `scripts/agent/guard-rules.mjs`) blocks destructive and out-of-bounds
   actions, more of them on `run/*` branches. A block is a rule, not a fault to work around. Start
   sessions at the repository root. Rules, gaps, the way out: `docs/architecture/agent.md`.
+- The reviewer (`.claude/agents/reviewer.md`: Read, Grep and Glob only) judges one finished
+  phase of a hands-off run against its plan, from the folder that
+  `node scripts/agent/review-prep.mjs` writes. `pnpm drill` builds the two phases that show
+  whether it still catches problems without false alarms: run a drill whenever the reviewer
+  changes. Contract, drill, scoring and the answer-key rule: `docs/architecture/agent.md`.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
   exported signatures; test results; deviations from the brief and why; unsure/guessed (be
   specific); dependencies wanted but not added; plus anything the brief asked to see verbatim.
