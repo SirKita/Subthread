@@ -201,6 +201,9 @@ const CASES = {
       bash('git -C . tag -d x'),
       bash('git status && git tag -d x && git status'),
       ps('git tag -d does-not-exist'),
+      // The probe of the run-plan skill: a call the guard must block, on main and on a run.
+      bash('git tag -d __guard_probe__'),
+      on(RUN, bash('git tag -d __guard_probe__')),
       on(RUN, bash('git tag -d kit-a')),
     ],
     allow: [
@@ -925,6 +928,26 @@ const CASES = {
       on(RUN, ps('git push origin main')),
     ],
     allow: [
+      // What the run-plan skill runs on its branch, from the start to the last push.
+      on(RUN, bash('node scripts/agent/plan.mjs start docs/plans/sample.md')),
+      on(RUN, bash('node scripts/agent/plan.mjs preflight --resume sample')),
+      on(RUN, bash('git add -A && git commit -m "chore(run): start sample"')),
+      on(RUN, bash('git commit -m "test(reader): failing tests for phase p1"')),
+      on(RUN, bash('node scripts/agent/verify.mjs --label sample-p1-r1')),
+      on(
+        RUN,
+        bash(
+          'node scripts/agent/review-prep.mjs --plan docs/plans/sample.md --phase p1 --base 56862d0 --tests 96a22a6 --flaky-before .agent/runs/sample/flaky-before.jsonl',
+        ),
+      ),
+      on(
+        RUN,
+        write(String.raw`C:\Users\kita\projects\subthread\.agent\runs\sample\p1\review-0.md`),
+      ),
+      on(RUN, write(String.raw`C:\Users\kita\projects\subthread\docs\plans\sample.progress.md`)),
+      on(RUN, bash('git commit -m "chore(run): phase p1 passed"')),
+      on(RUN, bash('pnpm build && node tests/chrome/run.mjs --suite find --grep "Ctrl+F opens"')),
+      on(RUN, bash('git commit -m "wip(run): halted, not reviewed"')),
       on(RUN, bash('git push')),
       on(RUN, bash('git push origin')),
       on(RUN, bash('git push origin run/kit-c')),
@@ -1287,6 +1310,9 @@ const WORKFLOW = [
   ),
   bash('pnpm drill'),
   bash('node scripts/agent/drill.mjs --clean'),
+  bash('node scripts/agent/plan.mjs check docs/plans/sample.md'),
+  bash('node scripts/agent/plan.mjs preflight docs/plans/sample.md'),
+  bash('git switch -c run/sample'),
   bash('command -v claude && claude --version'),
   bash('claude doctor'),
   ps('pnpm check'),
