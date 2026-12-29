@@ -48,9 +48,11 @@ about a document too large to send whole also carries related pages from elsewhe
 - `scripts/` — `icons.mjs` (PNG icons), `fixtures.mjs` (the PDFs in `tests/fixtures/`),
   `screenshots.mjs` (store screenshots from `docs/store/raw/`, gitignored), `agent/` (`verify.mjs`,
   `release-check.mjs`: checks with evidence in `.agent/`, gitignored; `guard-rules.mjs`;
-  `review-prep.mjs` and `drill.mjs` for the reviewer).
+  `review-prep.mjs` and `drill.mjs` for the reviewer; `plan.mjs` for a run).
 - `.claude/` — `settings.json` and `hooks/guard.mjs` (the guard), `agents/reviewer.md` (the
-  reviewer subagent).
+  reviewer subagent), `skills/run-plan/` (the hands-off run).
+- `docs/plans/` — plans for hands-off runs: template, sample, and per run the plan, its
+  progress file and its report.
 - `docs/architecture/` — files and decisions per area (next section). `docs/dom-docs/` —
   claude.ai DOM dumps. `docs/PRIVACY.md`, `docs/STORE_LISTING.md` — store-facing docs.
   `docs/RELEASING.md` — the release checklist.
@@ -74,7 +76,9 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
 
 ## Workflow
 
-- `pnpm check` (typecheck + lint + format check + test) must pass before every commit.
+- `pnpm check` (typecheck + lint + format check + test) must pass before every commit. Two
+  exceptions, on a `run/*` branch only: a phase's tests commit (typecheck, lint and format check
+  pass; only the new tests fail) and a `wip(run): halted, not reviewed` commit.
 - One commit per brief item. Prefixes as in history: `feat(popover):`, `fix:`, `docs:`, `chore:`.
 - `DEBUG` flags in `claude.content.ts` and `input-guard.ts` stay `false` in commits.
 - Line endings are LF on every platform (`.gitattributes`: `* text=auto eol=lf`; png, zip and pdf
@@ -86,7 +90,8 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
   carry a key English lacks; `i18n.test.ts` checks that and placeholders. Prompts in `prompts.ts`
   and `document-prompts.ts` are not UI strings and stay English.
 - Git tags `phase-0` … `phase-10` mark accepted states. A tag may be moved only for a hotfix to
-  that same phase before the next phase starts; after that it is frozen.
+  that same phase before the next phase starts; after that it is frozen. No tags during a
+  hands-off run: a phase is tagged only after Kita has accepted the run.
 - A store release follows `docs/RELEASING.md` step by step and its commit also gets a
   `v<version>` tag. `docs/PRIVACY.md` must stay true of the code: a change to what is sent,
   read or stored updates it in the same phase.
@@ -99,6 +104,9 @@ for your area before changing code there; a change to `src/ui/` concerns all thr
   `node scripts/agent/review-prep.mjs` writes. `pnpm drill` builds the two phases that show
   whether it still catches problems without false alarms: run a drill whenever the reviewer
   changes. Contract, drill, scoring and the answer-key rule: `docs/architecture/agent.md`.
+- A hands-off run is started by a person with `/run-plan <plan>` (`.claude/skills/run-plan/`):
+  it builds an approved plan phase by phase on `run/<slug>`. How plans are written and run:
+  `docs/plans/README.md`.
 - Status reports go to the CTO, sections in order: files changed (one line each); new/changed
   exported signatures; test results; deviations from the brief and why; unsure/guessed (be
   specific); dependencies wanted but not added; plus anything the brief asked to see verbatim.
