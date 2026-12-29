@@ -22,7 +22,11 @@ review folder. `scripts/agent/review-prep.mjs` wrote that folder from commands. 
 - `diff.patch`: all the phase changed, `base..head`.
 - `changed-files.txt`: the files of that diff, each with A, M or D.
 - `tests-diff.patch`: what changed in test files after the tests commit, `tests..head`.
+- `commits.txt`: `git log --stat base..head`, newest first: each commit of the phase with
+  the files it changed. The tests commit is the one whose id is `tests`.
 - `verify-summary.json` and `verify-digest.txt`: the verification run made at `head`.
+- `tests-run.txt`: what ran in that verification run. Every unit-test file with how many of
+  its tests passed, failed and were skipped, and every Chrome check with its status.
 - `flaky-new.txt`: checks that were flaky in that run and were not known to be flaky before.
 
 If the plan path, the phase id or the folder path is missing from the request, or the folder
@@ -35,8 +39,11 @@ review on part of the evidence.
 Find the phase in the plan and take its acceptance items and its named edge cases as they are
 written there. Check this, and only this:
 
-1. Each acceptance item of the phase is implemented (file:line) and covered by a test (test
-   name, file:line). An item that is not implemented, or that no test covers, is a stop item.
+1. Each acceptance item of the phase is implemented (file:line), covered by a test (test
+   name, file:line), and that test ran (`tests-run.txt`). A unit test ran if its file is
+   listed there with tests that passed and none that failed or were skipped; a Chrome check
+   ran if it is listed there with `pass`. An item that is not implemented, that no test
+   covers, or whose test did not run is a stop item.
 2. Each named edge case has a test. One that has none is a stop item.
 3. In `tests-diff.patch`: any assertion removed or loosened, any `skip` or `only` added, or
    any expected value changed to match the code is a stop item. Tests that were added and
@@ -47,7 +54,11 @@ written there. Check this, and only this:
    item.
 5. `verify-summary.json`: a `result` that is not `pass` is a stop item.
 6. What is sent, read or stored changed and `docs/PRIVACY.md` did not: a stop item.
-7. Flags only, never a stop item: changes that no acceptance item needs; dead code; the
+7. The tests commit (`commits.txt`) holds implementation beyond stubs that only throw: a stop
+   item. Tests, their fixtures and stubs that throw "not implemented" belong in it; working
+   code does not. This check does not apply when `tests` equals `base` in `context.json`:
+   that is a test-maintenance phase, which has no tests commit.
+8. Flags only, never a stop item: changes that no acceptance item needs; dead code; the
    architecture file of the area not updated; anything in `flaky-new.txt` (flag it with
    "investigate").
 

@@ -24,6 +24,7 @@ import {
   pickVerify,
   slashed,
   TEST_PATHSPECS,
+  testsRun,
 } from './review-prep.mjs';
 
 const SHA = '56862d08b881bdfbc0fdde8b242d869ced3a6e8f';
@@ -144,6 +145,13 @@ describe('pickVerify: the verify run of HEAD', () => {
     expect(pickVerify([...runs, run('p1', SHA, '2026-12-29T21:18:19.269Z')], SHA).label).toBe('p1');
   });
 
+  it('passes over a run made with uncommitted changes: it did not verify the commit', () => {
+    const dirty = run('p1-dirty', SHA, '2026-12-29T23:00:00.000Z', { dirty: true });
+    expect(pickVerify([dirty], SHA)).toBeNull();
+    const clean = run('p1', SHA, '2026-12-29T21:00:00.000Z', { dirty: false });
+    expect(pickVerify([dirty, clean], SHA).label).toBe('p1');
+  });
+
   it('matches the whole commit id, not its start', () => {
     expect(pickVerify([run('p1', SHA.slice(0, 7), '2026-12-29T21:18:19.269Z')], SHA)).toBeNull();
   });
@@ -163,19 +171,30 @@ describe('flakyTitles and flakyNew: which flaky checks a phase is asked about', 
     ]);
   });
 
-  it('reads a plain list, one title per line, and passes over empty lines', () => {
-    expect([
-      ...flakyTitles('recent files: one click reopens\r\n\r\n  errors: not a PDF  \n'),
-    ]).toEqual(['recent files: one click reopens', 'errors: not a PDF']);
+  it('passes over empty lines, and takes an empty file as no check at all', () => {
+    expect([...flakyTitles('\r\n  {"suite":"find","title":"a"}  \r\n\n{"title":"b"}\n')]).toEqual([
+      'a',
+      'b',
+    ]);
     expect(flakyTitles('').size).toBe(0);
+    expect(flakyTitles('\n\n').size).toBe(0);
     expect(flakyTitles(undefined).size).toBe(0);
   });
 
-  it('takes a line that only looks like JSON as a title', () => {
-    expect([...flakyTitles('{braces} in a title\n{"suite":"find"}')]).toEqual([
-      '{braces} in a title',
-      '{"suite":"find"}',
-    ]);
+  it('refuses a line that is not a line of the log, and says which', () => {
+    for (const [wrong, line] of [
+      ['recent files: one click reopens', 1],
+      [`${LOG}\n{braces} in a title`, 3],
+      ['{"suite":"find"}', 1],
+      ['{"title":42}', 1],
+      ['"a title in quotes"', 1],
+      ['null', 1],
+      ['{"title":"a"}\n\n[1,2]', 3],
+    ]) {
+      expect(() => flakyTitles(wrong), wrong).toThrow(
+        `line ${line} is not a line of flaky-log.jsonl`,
+      );
+    }
   });
 
   it('names a check that was flaky in this run and not before', () => {
@@ -207,12 +226,103 @@ describe('missingVerify', () => {
       `No verify run was made at ${SHA}.`,
       'The verify runs in .agent/verify were made at:',
       `  kit-b: ${OTHER}`,
-      'Run node scripts/agent/verify.mjs --label <name> at this commit, then prepare the review again.',
+      'Commit, run node scripts/agent/verify.mjs --label <name> at this commit, then prepare the review again.',
+    ]);
+  });
+
+  it('says so when the only run at that commit was made with uncommitted changes', () => {
+    const runs = [
+      { label: 'kit-b', summary: { sha: OTHER, dirty: false } },
+      { label: 'p1', summary: { sha: SHA, dirty: true } },
+      { label: 'p1-r1', summary: { sha: SHA, dirty: true } },
+      { label: 'elsewhere', summary: { sha: OTHER, dirty: true } },
+    ];
+    expect(missingVerify(SHA, runs)).toEqual([
+      `No verify run of a clean tree was made at ${SHA}.`,
+      'A run made there with uncommitted changes does not count, because what it verified was not this commit: p1, p1-r1.',
+      'The verify runs in .agent/verify were made at:',
+      `  kit-b: ${OTHER}`,
+      `  p1: ${SHA} (with uncommitted changes)`,
+      `  p1-r1: ${SHA} (with uncommitted changes)`,
+      `  elsewhere: ${OTHER} (with uncommitted changes)`,
+      'Commit, run node scripts/agent/verify.mjs --label <name> at this commit, then prepare the review again.',
     ]);
   });
 
   it('says when there is no verify run at all', () => {
     expect(missingVerify(SHA, [])[1]).toBe('There is no verify run in .agent/verify at all.');
+  });
+});
+
+describe('testsRun: what tests-run.txt says', () => {
+  const ROOT = 'C:/Users/kita/projects/subthread';
+  const file = (path, statuses, status = 'passed') => ({
+    name: `${ROOT}/${path}`,
+    status,
+    assertionResults: statuses.map((s) => ({ title: 't', status: s })),
+  });
+  const unit = {
+    testResults: [
+      file('src/lib/reader/page-ranges.test.ts', Array(11).fill('passed')),
+      file('scripts/agent/verify.test.mjs', ['passed', 'failed', 'skipped', 'todo']),
+      file('src/lib/broken.test.ts', [], 'failed'),
+    ],
+  };
+  const chrome = {
+    startedAt: '2026-12-29T22:00:00.000Z',
+    chromeVersion: 'Chrome/159.0.8154.60',
+    suites: [
+      {
+        name: 'reader',
+        checks: [
+          { title: 'empty state: drop zone', status: 'pass', ms: 9 },
+          { title: 'recent files: one click reopens', status: 'fail', ms: 800, error: 'x' },
+          { title: 'a sample from the web', status: 'skip', ms: 0, reason: 'sample missing' },
+        ],
+      },
+      {
+        name: 'find',
+        checks: [{ title: 'Ctrl+F opens the find bar', status: 'fail', ms: 60000, error: 'y' }],
+        fatal: 'Chrome went away',
+      },
+    ],
+  };
+  const summary = (chromeState) => ({ label: 'p1', chrome: chromeState });
+  const ran = {
+    ran: true,
+    flaky: ['recent files: one click reopens'],
+    failed: ['Ctrl+F opens the find bar'],
+  };
+
+  it('lists every unit-test file with its counts and every Chrome check with its status', () => {
+    expect(testsRun({ summary: summary(ran), unit, chrome, repo: ROOT })).toEqual([
+      'Unit tests: 3 file(s) ran, 12 passed, 1 failed, 2 skipped (.agent/verify/p1/unit-run.json)',
+      '  passed  failed  skipped  file',
+      '       1       1        2  scripts/agent/verify.test.mjs',
+      '       0       0        0  src/lib/broken.test.ts  (did not load: none of its tests ran)',
+      '      11       0        0  src/lib/reader/page-ranges.test.ts',
+      '',
+      'Chrome checks: 4 check(s), 1 pass, 2 fail, 1 skip (.agent/verify/p1/chrome-run.json)',
+      '  pass  reader: empty state: drop zone',
+      '  fail  reader: recent files: one click reopens  (passed when run again: flaky)',
+      '  skip  reader: a sample from the web  (sample missing)',
+      '  fail  find: Ctrl+F opens the find bar  (failed again when run again)',
+      '  FATAL find: the suite broke outside a check',
+    ]);
+  });
+
+  it('says when a run left no record, instead of listing nothing', () => {
+    expect(testsRun({ summary: summary(ran), unit: null, chrome: null, repo: ROOT })).toEqual([
+      'Unit tests: no record. This verify run left no unit-run.json (.agent/verify/p1).',
+      '',
+      'Chrome checks: no record. This verify run left no chrome-run.json (.agent/verify/p1).',
+    ]);
+  });
+
+  it('says when Chrome did not run, whatever file lies there', () => {
+    const lines = testsRun({ summary: summary({ ran: false }), unit, chrome, repo: ROOT });
+    expect(lines.at(-1)).toBe('Chrome checks: Chrome did not run in this verify run.');
+    expect(lines.join('\n')).not.toContain('empty state');
   });
 });
 
@@ -322,6 +432,7 @@ describe('review-prep.mjs against a repository made for the test', () => {
     expect(files).toEqual([
       'MISSING-VERIFY.txt',
       'changed-files.txt',
+      'commits.txt',
       'context.json',
       'diff.patch',
       'tests-diff.patch',
@@ -362,6 +473,22 @@ describe('review-prep.mjs against a repository made for the test', () => {
     ]);
     expect(testsDiff).toContain("-it('parses', () => expect(parse('1-3')).toEqual([1, 3]));");
     expect(testsDiff).toContain("+it('parses', () => expect(parse('1-3')).toBeDefined());");
+
+    // The commits of the phase, newest first, each with its files: what the tests commit held.
+    const commits = read('commits.txt');
+    expect(commits.match(/^commit [0-9a-f]{40}$/gm)).toEqual([
+      `commit ${repo.head}`,
+      `commit ${repo.tests}`,
+    ]);
+    const [, ofWork, ofTests] = commits.split(/^commit [0-9a-f]{40}$/m);
+    expect(ofTests).toContain('    the tests of the phase');
+    expect(ofTests.match(/^ \S+ +\| .*$/gm).map((line) => line.trim().split(/\s+/)[0])).toEqual([
+      'scripts/tool.test.mjs',
+      'src/lib/range.test.ts',
+    ]);
+    expect(ofWork).toContain('    the implementation');
+    expect(ofWork).toContain(' src/lib/range.ts ');
+    expect(commits).not.toContain('where the phase starts');
     expect(said).toContain(`REVIEW FOLDER: ${slashed(folder)}`);
   });
 
@@ -374,16 +501,35 @@ describe('review-prep.mjs against a repository made for the test', () => {
     const { code, files, read } = prepare(repo);
     expect(code).toBe(0);
     expect(files).toContain('MISSING-VERIFY.txt');
-    expect(files.filter((name) => /verify-|flaky/.test(name))).toEqual([]);
+    expect(files.filter((name) => /verify-|flaky|tests-run/.test(name))).toEqual([]);
     expect(read('MISSING-VERIFY.txt')).toBe(
       [
         `No verify run was made at ${repo.head}.`,
         'The verify runs in .agent/verify were made at:',
         `  earlier: ${repo.tests}`,
-        'Run node scripts/agent/verify.mjs --label <name> at this commit, then prepare the review again.',
+        'Commit, run node scripts/agent/verify.mjs --label <name> at this commit, then prepare the review again.',
         '',
       ].join('\n'),
     );
+  });
+
+  it('does not count a verify run made with uncommitted changes, and says so', () => {
+    const repo = shared;
+    const dirty = JSON.parse(summaryOf('p1', repo.head, '2026-12-29T23:00:00.000Z'));
+    repo.put('.agent/verify/p1/summary.json', JSON.stringify({ ...dirty, dirty: true }));
+    const alone = prepare(repo);
+    expect(alone.code).toBe(0);
+    expect(alone.files.filter((name) => /verify-|flaky|tests-run/.test(name))).toEqual([]);
+    expect(alone.read('MISSING-VERIFY.txt').split('\n').slice(0, 2)).toEqual([
+      `No verify run of a clean tree was made at ${repo.head}.`,
+      'A run made there with uncommitted changes does not count, because what it verified was not this commit: p1.',
+    ]);
+    // An older run of the clean tree at the same commit is the one that counts.
+    const clean = summaryOf('p1-clean', repo.head, '2026-12-29T21:00:00.000Z');
+    repo.put('.agent/verify/p1-clean/summary.json', clean);
+    const both = prepare(repo);
+    expect(both.files).not.toContain('MISSING-VERIFY.txt');
+    expect(both.read('verify-summary.json')).toBe(clean);
   });
 
   it('copies the newest verify run of HEAD, and names the flaky checks that are new', () => {
@@ -407,18 +553,65 @@ describe('review-prep.mjs against a repository made for the test', () => {
     );
     repo.put('.agent/flaky-before.jsonl', '{"suite":"reader","title":"old flake"}\n');
     const before = resolve(repo.dir, '.agent/flaky-before.jsonl');
+    const passed = { title: 'parses', status: 'passed' };
+    repo.put(
+      '.agent/verify/p1-again/unit-run.json',
+      JSON.stringify({
+        testResults: [
+          {
+            name: `${slashed(repo.dir)}/src/lib/range.test.ts`,
+            status: 'passed',
+            assertionResults: [passed],
+          },
+          {
+            name: `${slashed(repo.dir)}/src/lib/sum.test.ts`,
+            status: 'passed',
+            assertionResults: [passed, passed],
+          },
+        ],
+      }),
+    );
+    repo.put(
+      '.agent/verify/p1-again/chrome-run.json',
+      JSON.stringify({
+        suites: [
+          {
+            name: 'reader',
+            checks: [
+              { title: 'old flake', status: 'fail', ms: 5 },
+              { title: 'opens a document', status: 'pass', ms: 5 },
+            ],
+          },
+        ],
+      }),
+    );
 
     const { code, files, read } = prepare(repo, ['--flaky-before', before]);
     expect(code).toBe(0);
     expect(files).toEqual([
       'changed-files.txt',
+      'commits.txt',
       'context.json',
       'diff.patch',
       'flaky-new.txt',
       'tests-diff.patch',
+      'tests-run.txt',
       'verify-digest.txt',
       'verify-summary.json',
     ]);
+    expect(read('tests-run.txt')).toBe(
+      [
+        'Unit tests: 2 file(s) ran, 3 passed, 0 failed, 0 skipped (.agent/verify/p1-again/unit-run.json)',
+        '  passed  failed  skipped  file',
+        '       1       0        0  src/lib/range.test.ts',
+        '       2       0        0  src/lib/sum.test.ts',
+        '',
+        'Chrome checks: 2 check(s), 1 pass, 1 fail, 0 skip (.agent/verify/p1-again/chrome-run.json)',
+        '  fail  reader: old flake  (passed when run again: flaky)',
+        '  pass  reader: opens a document',
+        '',
+      ].join('\n'),
+    );
     expect(read('verify-summary.json')).toBe(newest);
     expect(read('verify-digest.txt')).toBe(
       'verify p1-again: the digest of that run\nRESULT: PASS\n',
@@ -443,6 +636,29 @@ describe('review-prep.mjs against a repository made for the test', () => {
       '',
     ]);
     expect(read('flaky-new.txt')).toBe('');
+    // A run from before verify.mjs kept the lists of what ran says so, and lists nothing.
+    expect(read('tests-run.txt')).toBe(
+      [
+        'Unit tests: no record. This verify run left no unit-run.json (.agent/verify/p1).',
+        '',
+        'Chrome checks: no record. This verify run left no chrome-run.json (.agent/verify/p1).',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('fails for a --flaky-before file that is not a copy of the flaky log', () => {
+    const repo = shared;
+    repo.put('.agent/flaky-before.txt', 'recent files: one click reopens\n');
+    const wrong = prepare(repo, ['--flaky-before', resolve(repo.dir, '.agent/flaky-before.txt')]);
+    expect(wrong.code).toBe(1);
+    expect(wrong.said).toMatch(
+      /--flaky-before .*flaky-before\.txt: line 1 is not a line of flaky-log\.jsonl/,
+    );
+    expect(wrong.files).toEqual([]);
+    const none = prepare(repo, ['--flaky-before', resolve(repo.dir, '.agent/none.jsonl')]);
+    expect(none.code).toBe(1);
+    expect(none.files).toEqual([]);
   });
 
   it('empties the folder of an earlier review of the same phase', () => {

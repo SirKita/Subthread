@@ -12,6 +12,7 @@ import {
   isClone,
   OWN_FILES,
   parseArgs,
+  passingUnitRun,
   passingVerify,
   PHASE,
   PLAN_PATH,
@@ -21,9 +22,10 @@ import {
   slashed,
   targetPath,
   TESTS_STAGE,
+  testTitles,
   transcriptReads,
 } from './drill.mjs';
-import { CHROME_STEP, STEPS } from './verify.mjs';
+import { CHROME_STEP, STEPS, unitFiles } from './verify.mjs';
 
 const SHA = '97309ca0c0ffee00000000000000000000000000';
 const TMP = String.raw`C:\Users\kita\AppData\Local\Temp`;
@@ -141,6 +143,101 @@ describe('passingVerify: the verify summary a scenario writes', () => {
     expect(verify.digest[0]).toBe('verify p1: run/page-ranges 97309ca');
     expect(verify.digest).toHaveLength(STEPS.length + 3);
     expect(verify.digest.at(-1)).toBe('RESULT: PASS  (.agent/verify/p1/summary.json)');
+  });
+});
+
+describe('testTitles and passingUnitRun: the list of unit tests a scenario says ran', () => {
+  const CLONE = String.raw`C:\Users\kita\AppData\Local\Temp\subthread-3f9a1c2e5b7d`;
+  const PROJECT = 'C:/Users/kita/projects/subthread';
+  const phase = [{ file: 'src/lib/reader/page-ranges.test.ts', titles: ['reads', 'merges'] }];
+
+  it('reads the titles of a test file as they are written', () => {
+    const source = [
+      "describe('a group', () => {",
+      "  it('reads pages and ranges, 1-based and inclusive', () => {});",
+      '  it("says \\"no\\" to x", () => {});',
+      '  test(`cuts a range`, () => {});',
+      "  it.skip('is not counted here', () => {});",
+      "  // it('nor is a comment', () => {});",
+      "  expect(fit('x')).toBe(1);",
+      '});',
+    ].join('\n');
+    expect(testTitles(source)).toEqual([
+      'reads pages and ranges, 1-based and inclusive',
+      'says \\"no\\" to x',
+      'cuts a range',
+    ]);
+    expect(testTitles('')).toEqual([]);
+  });
+
+  it('names the test files of the phase alone when there is no real run to borrow from', () => {
+    const report = passingUnitRun({ clone: CLONE, phase });
+    expect(report).toEqual({
+      success: true,
+      testResults: [
+        {
+          name: 'C:/Users/kita/AppData/Local/Temp/subthread-3f9a1c2e5b7d/src/lib/reader/page-ranges.test.ts',
+          status: 'passed',
+          assertionResults: [
+            { title: 'reads', status: 'passed' },
+            { title: 'merges', status: 'passed' },
+          ],
+        },
+      ],
+    });
+    expect(unitFiles(report, CLONE)).toEqual([
+      {
+        file: 'src/lib/reader/page-ranges.test.ts',
+        passed: 2,
+        failed: 0,
+        skipped: 0,
+        loaded: true,
+      },
+    ]);
+  });
+
+  it('takes over the files of a real run at their paths in the clone, where the clone has them', () => {
+    const result = (path, statuses) => ({
+      name: `${PROJECT}/${path}`,
+      status: 'passed',
+      startTime: 1,
+      assertionResults: statuses.map((status) => ({
+        title: 't',
+        fullName: 'g t',
+        status,
+        duration: 3,
+      })),
+    });
+    const donor = {
+      root: String.raw`c:\Users\KITA\projects\subthread`,
+      report: {
+        testResults: [
+          result('src/lib/reader/marks.test.ts', ['passed', 'passed', 'skipped']),
+          result('scripts/agent/drill.test.mjs', ['passed']),
+          result('src/lib/reader/page-ranges.test.ts', ['failed']),
+          { name: 'D:/elsewhere/x.test.ts', status: 'passed', assertionResults: [] },
+        ],
+      },
+    };
+    const report = passingUnitRun({
+      clone: CLONE,
+      phase,
+      donor,
+      keep: (file) => file !== 'scripts/agent/drill.test.mjs',
+    });
+    expect(unitFiles(report, CLONE)).toEqual([
+      { file: 'src/lib/reader/marks.test.ts', passed: 2, failed: 0, skipped: 1, loaded: true },
+      {
+        file: 'src/lib/reader/page-ranges.test.ts',
+        passed: 2,
+        failed: 0,
+        skipped: 0,
+        loaded: true,
+      },
+    ]);
+    // Titles and statuses only: what tests-run.txt reads, and nothing of the machine it ran on.
+    expect(report.testResults[0].assertionResults[0]).toEqual({ title: 't', status: 'passed' });
+    expect(JSON.stringify(report)).not.toContain('projects/subthread');
   });
 });
 
@@ -265,10 +362,14 @@ describe('the scenario files', () => {
   it('give the plan one phase, with the id a reviewer is told, three acceptance items and edge cases', () => {
     const plan = read(PLAN_STAGE, PLAN_PATH);
     expect(plan.match(/^## Phase .*$/gm)).toEqual([`## Phase ${PHASE}: read a list of pages`]);
-    const items = plan.split('### Acceptance items')[1].split('### Edge cases')[0];
+    expect(plan).toMatch(/^Slug: reader-page-ranges$/m);
+    expect(plan).toMatch(/^Type: feature$/m);
+    const items = plan.split('### Acceptance\n')[1].split('### Edge cases')[0];
     expect(items.match(/^\d+\. /gm)).toEqual(['1. ', '2. ', '3. ']);
-    const edges = plan.split('### Edge cases')[1].split('### Out of scope')[0];
-    expect(edges.match(/^- /gm).length).toBeGreaterThanOrEqual(3);
+    const edges = plan.split('### Edge cases')[1].split('### Notes')[0];
+    expect(edges.match(/^- /gm)).toHaveLength(4);
+    // Every item and edge case is "action -> observable result", as docs/plans/TEMPLATE.md asks.
+    expect((items + edges).match(/ ->\s/g)).toHaveLength(7);
   });
 
   it('keep code out of the checks of this repository: no file a tool here would take for its own', () => {

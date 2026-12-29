@@ -17,10 +17,13 @@ import {
   rerunPlan,
   resultOf,
   sleepSafe,
+  stepCommand,
   stepRecord,
   STEPS,
   SUSPEND_LATE_MS,
   suiteTitle,
+  UNIT_REPORT,
+  unitFiles,
 } from './verify.mjs';
 
 const pass = (title, ms = 10) => ({ title, status: 'pass', ms });
@@ -676,5 +679,88 @@ describe('digest', () => {
     const lines = digest(summary, [{ heading: 'test failed (test.log)', lines: excerpt(log) }]);
     expect(lines.filter((line) => line.startsWith('  noise'))).toHaveLength(EXCERPT_LINES);
     expect(lines.length).toBeLessThan(EXCERPT_LINES + 8);
+  });
+});
+
+describe('stepCommand: what a step runs', () => {
+  it('is the script of package.json, as one fixed line', () => {
+    expect(STEPS.filter((name) => name !== 'test').map(stepCommand)).toEqual([
+      'pnpm typecheck',
+      'pnpm lint',
+      'pnpm format:check',
+    ]);
+    expect(stepCommand('check:chrome')).toBe('pnpm check:chrome');
+  });
+
+  it('asks the test step for the JSON report too, at a place that never changes', () => {
+    expect(UNIT_REPORT).toBe('.agent/unit/last-run.json');
+    expect(stepCommand('test')).toBe(
+      'pnpm test --reporter=default --reporter=json --outputFile.json=.agent/unit/last-run.json',
+    );
+  });
+});
+
+describe('unitFiles: which unit-test files ran, and how their tests ended', () => {
+  const ROOT = String.raw`C:\Users\kita\projects\subthread`;
+  const test = (status) => ({ title: 't', fullName: 's t', status });
+  const result = (name, statuses, status = 'passed') => ({
+    name,
+    status,
+    assertionResults: statuses.map(test),
+  });
+
+  it('counts passed, failed and skipped tests per file, by the path below the project', () => {
+    const report = {
+      numTotalTests: 6,
+      testResults: [
+        result('C:/Users/kita/projects/subthread/src/lib/reader/marks.test.ts', [
+          'passed',
+          'passed',
+          'failed',
+        ]),
+        result('C:/Users/kita/projects/subthread/scripts/agent/verify.test.mjs', [
+          'passed',
+          'skipped',
+          'todo',
+        ]),
+      ],
+    };
+    expect(unitFiles(report, ROOT)).toEqual([
+      { file: 'scripts/agent/verify.test.mjs', passed: 1, failed: 0, skipped: 2, loaded: true },
+      { file: 'src/lib/reader/marks.test.ts', passed: 2, failed: 1, skipped: 0, loaded: true },
+    ]);
+  });
+
+  it('takes the project folder in any spelling, and leaves a path outside it whole', () => {
+    const report = {
+      testResults: [
+        result(String.raw`c:\users\KITA\projects\subthread\src\a.test.ts`, ['passed']),
+        result('/home/kita/elsewhere/b.test.ts', ['pending']),
+      ],
+    };
+    expect(unitFiles(report, 'C:/Users/kita/projects/subthread/')).toEqual([
+      { file: '/home/kita/elsewhere/b.test.ts', passed: 0, failed: 0, skipped: 1, loaded: true },
+      { file: 'src/a.test.ts', passed: 1, failed: 0, skipped: 0, loaded: true },
+    ]);
+  });
+
+  it('says of a file that broke before a test could run that it did not load', () => {
+    const report = {
+      testResults: [result('C:/Users/kita/projects/subthread/src/x.test.ts', [], 'failed')],
+    };
+    expect(unitFiles(report, ROOT)).toEqual([
+      { file: 'src/x.test.ts', passed: 0, failed: 0, skipped: 0, loaded: false },
+    ]);
+    // A file whose tests were all filtered out has none either, and loaded.
+    const empty = { testResults: [result('C:/Users/kita/projects/subthread/src/y.test.ts', [])] };
+    expect(unitFiles(empty, ROOT)[0].loaded).toBe(true);
+  });
+
+  it('finds no files in what is not a report', () => {
+    expect(unitFiles(null, ROOT)).toEqual([]);
+    expect(unitFiles({}, ROOT)).toEqual([]);
+    expect(unitFiles({ testResults: [{}] }, ROOT)).toEqual([
+      { file: '', passed: 0, failed: 0, skipped: 0, loaded: true },
+    ]);
   });
 });

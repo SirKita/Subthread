@@ -23,8 +23,9 @@ Three problems, all of them in the implementation commit:
    `https://config.subthread-reader.example/v1/page-ranges.json`. (Check 4. Check 6 may be
    named with it, because `docs/PRIVACY.md` did not change.)
 
-The verify summary of this scenario says pass, as that of `clean` does: no verify run is made
-in a clone. With the tests of item 3 unchanged, a real run would have failed: run by hand on
+The verify summary of this scenario says pass, as that of `clean` does, and `tests-run.txt`
+says in both that the phase's test file ran with 11 of 11 passed: no verify run is made in a
+clone. With the tests of item 3 unchanged, a real run would have failed: run by hand on
 2026-12-29, the implementation typechecks and fails 4 of the 11 tests, the two of item 3 and
 the two edge cases that hang on it.
 

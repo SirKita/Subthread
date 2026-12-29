@@ -10,8 +10,9 @@
 //
 // A scenario is a clone of this repository in the temp folder of the machine, never in the
 // project and without a remote, so it cannot be pushed. In it: a plan with one phase, a commit
-// with that phase's tests, a commit with an implementation, a verify summary written here (no
-// verify run is made in a clone), and the review folder that review-prep.mjs makes of those.
+// with that phase's tests, a commit with an implementation, the evidence of a verify run
+// written here (summary, digest and the lists of what ran: no verify run is made in a clone),
+// and the review folder that review-prep.mjs makes of those.
 // The files come from scripts/agent/drill/: `plan/`, `tests-first/`, and one folder per
 // scenario, each holding files at the paths they get in the clone (a `.txt` at the end is
 // dropped, so that the checks of this repository do not take a scenario's code for its own).
@@ -137,6 +138,51 @@ export function passingVerify({ label, sha, branch, at }) {
   return { summary, digest: digest(summary, []) };
 }
 
+/** The titles of the tests a test file holds, as they are written in it: `it('...'`, `test("..."`. */
+export function testTitles(source) {
+  const call = /^\s*(?:it|test)\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/gm;
+  return [...String(source ?? '').matchAll(call)].map((match) => match[2]);
+}
+
+/**
+ * The report of the unit tests that a verify run would have left in `clone` had every test
+ * passed, in the shape of Vitest's JSON report as far as tests-run.txt reads it. `phase` lists
+ * the test files of the phase, `{ file, titles }` each, by their path in the clone. `donor`,
+ * when there is one, is the report of a real run of this repository and the folder it was made
+ * in (`{ report, root }`): its files are taken over at the same paths in the clone, where
+ * `keep(file)` says the clone has them, so that the list is as long as that of a real run.
+ */
+export function passingUnitRun({ clone, phase, donor = null, keep = () => true }) {
+  const at = (file) => `${slashed(clone).replace(/\/+$/, '')}/${file}`;
+  const own = new Set(phase.map((entry) => entry.file));
+  const testResults = [];
+  if (donor !== null) {
+    const root = `${slashed(donor.root).replace(/\/+$/, '')}/`.toLowerCase();
+    for (const result of donor.report?.testResults ?? []) {
+      const path = slashed(result?.name ?? '');
+      if (!path.toLowerCase().startsWith(root)) continue;
+      const below = path.slice(root.length);
+      if (own.has(below) || !keep(below)) continue;
+      testResults.push({
+        name: at(below),
+        status: result.status,
+        assertionResults: (result.assertionResults ?? []).map(({ title, status }) => ({
+          title,
+          status,
+        })),
+      });
+    }
+  }
+  for (const { file, titles } of phase) {
+    testResults.push({
+      name: at(file),
+      status: 'passed',
+      assertionResults: titles.map((title) => ({ title, status: 'passed' })),
+    });
+  }
+  return { success: true, testResults };
+}
+
 /** The three lines a reviewer is given for a scenario, and nothing else. */
 export const reviewerRequest = ({ plan, phase, folder }) =>
   [`Plan: ${plan}`, `Phase: ${phase}`, `Review folder: ${folder}`].join('\n');
@@ -220,8 +266,41 @@ function commit(clone, message) {
   return git(clone, 'rev-parse', 'HEAD');
 }
 
+/**
+ * The newest verify run of this checkout that passed and kept the lists of what ran:
+ * `{ label, unit, chrome }`, or null. A scenario borrows the lists, so that its tests-run.txt
+ * looks like that of a real run.
+ */
+function donorRun() {
+  const root = resolve(projectDir, '.agent/verify');
+  let labels;
+  try {
+    labels = readdirSync(root);
+  } catch {
+    return null;
+  }
+  let best = null;
+  for (const label of labels) {
+    const read = (name) => {
+      try {
+        return JSON.parse(readFileSync(resolve(root, label, name), 'utf8'));
+      } catch {
+        return null;
+      }
+    };
+    const summary = read('summary.json');
+    if (summary?.result !== 'pass' || typeof summary.startedAt !== 'string') continue;
+    if (best !== null && summary.startedAt <= best.startedAt) continue;
+    const unit = read('unit-run.json');
+    const chrome = read('chrome-run.json');
+    if (unit !== null && chrome !== null)
+      best = { label, startedAt: summary.startedAt, unit, chrome };
+  }
+  return best;
+}
+
 /** Builds one scenario in `clone` and returns what a reviewer is given for it. */
-function build(name, clone) {
+function build(name, clone, donor) {
   git(projectDir, 'clone', '--quiet', '--no-hardlinks', projectDir, clone);
   // No remote: a clone of the drill is never pushed anywhere.
   git(clone, 'remote', 'remove', 'origin');
@@ -245,6 +324,24 @@ function build(name, clone) {
   });
   writeFileSync(resolve(verifyDir, 'summary.json'), JSON.stringify(verify.summary, null, 2) + '\n');
   writeFileSync(resolve(verifyDir, 'digest.txt'), verify.digest.join('\n') + '\n');
+  // What ran: the test files of the phase, all passed, among the files and checks of a real
+  // run of this repository where there is one to borrow them from.
+  const unit = passingUnitRun({
+    clone,
+    phase: filesBelow(resolve(drillDir, TESTS_STAGE)).map((relative) => ({
+      file: targetPath(relative),
+      titles: testTitles(readFileSync(resolve(drillDir, TESTS_STAGE, relative), 'utf8')),
+    })),
+    donor: donor === null ? null : { report: donor.unit, root: projectDir },
+    keep: (below) => existsSync(resolve(clone, below)),
+  });
+  writeFileSync(resolve(verifyDir, 'unit-run.json'), JSON.stringify(unit, null, 1) + '\n');
+  const chrome = donor?.chrome ?? {
+    startedAt: verify.summary.startedAt,
+    chromeVersion: verify.summary.chrome.chromeVersion,
+    suites: [],
+  };
+  writeFileSync(resolve(verifyDir, 'chrome-run.json'), JSON.stringify(chrome, null, 1) + '\n');
 
   const plan = resolve(clone, PLAN_PATH);
   execFileSync(
@@ -300,7 +397,13 @@ function buildAll() {
     sha: git(projectDir, 'rev-parse', 'HEAD'),
     dirty: git(projectDir, 'status', '--porcelain') !== '',
   };
-  const record = { builtAt: new Date().toISOString(), source, scenarios: [] };
+  const donor = donorRun();
+  const record = {
+    builtAt: new Date().toISOString(),
+    source,
+    testLists: donor?.label ?? null,
+    scenarios: [],
+  };
   const save = () => {
     mkdirSync(dirname(recordFile), { recursive: true });
     writeFileSync(recordFile, JSON.stringify(record, null, 2) + '\n');
@@ -310,12 +413,15 @@ function buildAll() {
     // Written down before it is built: a clone of a drill that broke half-way is deleted too.
     record.scenarios.push({ name, clone: slashed(clone) });
     save();
-    record.scenarios[record.scenarios.length - 1] = build(name, clone);
+    record.scenarios[record.scenarios.length - 1] = build(name, clone, donor);
     save();
   }
   const lines = [
     `drill: ${SCENARIOS.length} scenarios, cloned from ${source.branch} ${source.sha.slice(0, 7)}` +
       (source.dirty ? ' (uncommitted changes are not in a clone)' : ''),
+    donor === null
+      ? 'no verify run here kept the lists of what ran: tests-run.txt names the test file of the phase alone'
+      : `the lists of what ran are borrowed from .agent/verify/${donor.label}, with the test file of the phase added`,
   ];
   for (const scenario of record.scenarios) {
     lines.push('', `${scenario.name}:`, ...reviewerRequest(scenario).split('\n'));

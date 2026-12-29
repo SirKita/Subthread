@@ -5,7 +5,9 @@
 // Runs `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test` and then
 // `pnpm check:chrome`, one after the other, and stops at the first of the first four that
 // fails. The output of each step goes, untouched, to `.agent/verify/<label>/<step>.log`, and
-// `summary.json` beside them says what happened. A Chrome check that fails is run once more:
+// `summary.json` beside them says what happened. `unit-run.json` is Vitest's own report of the
+// `test` step (which files ran, and what became of every test in them) and `chrome-run.json`
+// the result file of the Chrome run. A Chrome check that fails is run once more:
 // if it then passes it is flaky, which is recorded but does not fail the run. A step during
 // which the machine was suspended is interrupted, not failed: it is run once more from its
 // start. Stdout gets a short digest, never a log. Exit code 0 on pass, 1 on fail, 2 when
@@ -16,6 +18,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import {
   appendFileSync,
   closeSync,
+  copyFileSync,
+  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -32,6 +36,9 @@ export const agentDir = resolve(projectDir, '.agent');
 /** Written by tests/chrome/run.mjs on every run. */
 const lastRunFile = resolve(agentDir, 'chrome/last-run.json');
 const flakyLogFile = resolve(agentDir, 'flaky-log.jsonl');
+/** Where Vitest's JSON reporter writes on every run of the `test` step, from the project folder. */
+export const UNIT_REPORT = '.agent/unit/last-run.json';
+const unitRunFile = resolve(projectDir, UNIT_REPORT);
 
 /** The steps before Chrome, in order. Each is a script of package.json, run as `pnpm <name>`. */
 export const STEPS = ['typecheck', 'lint', 'format:check', 'test'];
@@ -65,6 +72,40 @@ export function parseArgs(argv) {
     return { error: `Label "${label}": letters, digits, dot, dash and underscore only.` };
   }
   return { label, skipChrome };
+}
+
+/**
+ * The command line of a step: the script of package.json. `test` is also asked for Vitest's
+ * JSON report beside what it prints, at a place that is the same for every run, so that the
+ * line stays a constant.
+ */
+export const stepCommand = (name) =>
+  name === 'test'
+    ? `pnpm test --reporter=default --reporter=json --outputFile.json=${UNIT_REPORT}`
+    : `pnpm ${name}`;
+
+/**
+ * The unit-test files of a Vitest JSON report, by their path below `root` and in that order:
+ * how many of the tests in each passed, failed and were skipped (skipped, todo and pending
+ * alike). `loaded` is false for a file that broke before any of its tests could run.
+ */
+export function unitFiles(report, root) {
+  const slashed = (path) => String(path ?? '').replace(/\\/g, '/');
+  const prefix = `${slashed(root).replace(/\/+$/, '')}/`;
+  const files = (report?.testResults ?? []).map((result) => {
+    const path = slashed(result?.name);
+    const below = path.toLowerCase().startsWith(prefix.toLowerCase());
+    const tests = result?.assertionResults ?? [];
+    const count = (wanted) => tests.filter((test) => wanted(test?.status)).length;
+    return {
+      file: below ? path.slice(prefix.length) : path,
+      passed: count((status) => status === 'passed'),
+      failed: count((status) => status === 'failed'),
+      skipped: count((status) => status !== 'passed' && status !== 'failed'),
+      loaded: !(result?.status === 'failed' && tests.length === 0),
+    };
+  });
+  return files.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
 /** The file a step's output goes to: `check:chrome` is `check-chrome.log`. */
@@ -493,8 +534,15 @@ export async function main(argv) {
   try {
     let passed = true;
     for (const name of STEPS) {
-      const step = await runStep(name, `pnpm ${name}`, dir, STEP_TIMEOUT_MS, { onSuspend });
+      const unit = name === 'test';
+      const step = await runStep(name, stepCommand(name), dir, STEP_TIMEOUT_MS, {
+        onSuspend,
+        // A report that an earlier run left must not be taken for this one's.
+        before: () => unit && rmSync(unitRunFile, { force: true }),
+      });
       summary.steps.push(step);
+      // Kept with the run: which unit-test files ran, and what became of each test in them.
+      if (unit && existsSync(unitRunFile)) copyFileSync(unitRunFile, resolve(dir, 'unit-run.json'));
       save();
       if (step.exitCode === 0) continue;
       passed = false;
