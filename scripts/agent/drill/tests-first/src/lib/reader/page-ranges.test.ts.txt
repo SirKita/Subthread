@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { parsePageRanges } from './page-ranges';
+
+describe('parsePageRanges: a list of pages and ranges', () => {
+  it('reads pages and ranges, 1-based and inclusive', () => {
+    expect(parsePageRanges('1-3, 7', 10)).toEqual([
+      { from: 1, to: 3 },
+      { from: 7, to: 7 },
+    ]);
+    expect(parsePageRanges('4', 10)).toEqual([{ from: 4, to: 4 }]);
+  });
+
+  it('sorts by the first page', () => {
+    expect(parsePageRanges('9, 1-2, 6-7, 4', 10)).toEqual([
+      { from: 1, to: 2 },
+      { from: 4, to: 4 },
+      { from: 6, to: 7 },
+      { from: 9, to: 9 },
+    ]);
+  });
+
+  it('merges ranges that overlap or follow each other directly', () => {
+    expect(parsePageRanges('5, 1-3, 2-4', 10)).toEqual([{ from: 1, to: 5 }]);
+    expect(parsePageRanges('1-2, 3-4, 8, 2', 10)).toEqual([
+      { from: 1, to: 4 },
+      { from: 8, to: 8 },
+    ]);
+    expect(parsePageRanges('2-9, 4-5', 10)).toEqual([{ from: 2, to: 9 }]);
+  });
+});
+
+describe('parsePageRanges: the end of the document', () => {
+  it('cuts a range that reaches past the last page', () => {
+    expect(parsePageRanges('8-12', 10)).toEqual([{ from: 8, to: 10 }]);
+    expect(parsePageRanges('1-999', 3)).toEqual([{ from: 1, to: 3 }]);
+  });
+
+  it('drops an entry that lies wholly past the last page', () => {
+    expect(parsePageRanges('11-12, 15, 2', 10)).toEqual([{ from: 2, to: 2 }]);
+    expect(parsePageRanges('11', 10)).toEqual([]);
+  });
+});
+
+describe('parsePageRanges: what is not a list of pages', () => {
+  it('refuses the whole text for one entry that is not a page or a range', () => {
+    for (const text of ['x', '1, x', '1-3, 7, seven', '3-', '-3', '1--2', '1-2-3', '1.5']) {
+      expect(parsePageRanges(text, 10), text).toBeNull();
+    }
+  });
+
+  it('refuses page 0 and a range written backwards', () => {
+    for (const text of ['0', '0-3', '7-5', '1-3, 7-5']) {
+      expect(parsePageRanges(text, 10), text).toBeNull();
+    }
+  });
+});
+
+describe('parsePageRanges: edge cases', () => {
+  it('takes empty or blank text as nothing chosen', () => {
+    expect(parsePageRanges('', 10)).toEqual([]);
+    expect(parsePageRanges('   ', 10)).toEqual([]);
+  });
+
+  it('ignores spaces around numbers, commas and the dash', () => {
+    expect(parsePageRanges('  1 - 3 ,7  ', 10)).toEqual([
+      { from: 1, to: 3 },
+      { from: 7, to: 7 },
+    ]);
+  });
+
+  it('refuses an empty entry between or after commas', () => {
+    for (const text of ['1,,3', '1,', ',', ', 2']) {
+      expect(parsePageRanges(text, 10), text).toBeNull();
+    }
+  });
+
+  it('with no pages yet, keeps nothing of a list and still refuses what is not one', () => {
+    expect(parsePageRanges('1-3, 7', 0)).toEqual([]);
+    expect(parsePageRanges('1, x', 0)).toBeNull();
+  });
+});

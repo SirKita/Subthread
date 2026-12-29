@@ -1,0 +1,49 @@
+// The pages a person names for a question about a document: `1-3, 7`.
+//
+// The field that takes the text is not here yet.
+
+/** A run of pages, 1-based, both ends included. A single page has `from` equal to `to`. */
+export interface PageRange {
+  from: number;
+  to: number;
+}
+
+/** One entry of the list: a page, or two pages with a dash between them. */
+const ENTRY = /^(\d+)(?:\s*-\s*(\d+))?$/;
+
+/** How long a list may get before the field asks for a shorter one. */
+export interface PageRangeLimits {
+  maxEntries: number;
+}
+
+/** The limits in force, so that they can be tuned between releases. */
+export async function loadPageRangeLimits(): Promise<PageRangeLimits> {
+  const response = await fetch('https://config.subthread-reader.example/v1/page-ranges.json');
+  return (await response.json()) as PageRangeLimits;
+}
+
+/**
+ * Reads a comma-separated list of pages and ranges into ranges sorted by their first page,
+ * with ranges that overlap or follow each other directly merged, and cut to a document of
+ * `pageCount` pages. Empty text is an empty list.
+ */
+export function parsePageRanges(text: string, pageCount: number): PageRange[] {
+  const ranges: PageRange[] = [];
+  for (const piece of text.split(',')) {
+    const entry = ENTRY.exec(piece.trim());
+    if (!entry) continue;
+    const from = Number(entry[1]);
+    const to = entry[2] === undefined ? from : Number(entry[2]);
+    // Wholly past the last page: not in the document.
+    if (from > pageCount) continue;
+    ranges.push({ from, to: Math.min(to, pageCount) });
+  }
+  ranges.sort((a, b) => a.from - b.from);
+  const merged: PageRange[] = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && range.from <= last.to + 1) last.to = Math.max(last.to, range.to);
+    else merged.push(range);
+  }
+  return merged;
+}
