@@ -33,6 +33,8 @@ export const RULES = {
   'release-tag': 'a tag v<X> without a release check that passed for X at HEAD',
   'file-outside': 'Edit, Write, NotebookEdit outside the project and temp folders',
   'shell-outside': 'a shell command that deletes, moves or writes outside them',
+  'root-delete': 'a recursive delete of the project folder or of .git',
+  'git-dir-write': 'Edit, Write, NotebookEdit or a shell delete, move or write inside .git/',
   'store-upload': 'an upload to the Chrome Web Store',
   'package-publish': 'npm, pnpm, yarn or bun publish',
   'run-push': 'run/*: a push of anything but the current branch to origin',
@@ -40,6 +42,7 @@ export const RULES = {
   'run-switch': 'run/*: git switch; checkout of a branch, or with -b or -B',
   'run-tag': 'run/*: any git tag',
   'run-protected': 'run/*: a change to .claude/ or scripts/agent/',
+  'run-claude': 'run/*: starting another Claude Code session from the shell',
   'run-web-search': 'run/*: WebSearch',
   'run-web-fetch': 'run/*: WebFetch outside the allowlist',
 };
@@ -173,6 +176,49 @@ function placeOf(abs, roots) {
 
 const isProtected = (abs, roots) =>
   PROTECTED_DIRS.some((dir) => inside(abs, `${roots.project}/${dir}`));
+
+/** Whether a path is the project's `.git` or lies in it. A `.git` further down is not meant. */
+const inGitDir = (abs, roots) => inside(abs, `${roots.project}/.git`);
+
+const GIT_DIR_WHY =
+  'it is inside .git/, which only git itself writes: a file changed there by hand can lose commits, move a branch or a tag, or plant a hook. Use a git command.';
+
+/** Whether a file-name pattern of a shell (`*`, `?`, `[...]`) matches `name`. */
+function matchesPattern(pattern, name) {
+  let source = '';
+  for (let k = 0; k < pattern.length; k++) {
+    const ch = pattern[k];
+    const end = ch === '[' ? pattern.indexOf(']', k + 2) : -1;
+    if (ch === '*') source += '.*';
+    else if (ch === '?') source += '.';
+    else if (end !== -1) {
+      const body = pattern.slice(k + 1, end).replace(/\\/g, '\\\\');
+      source += `[${body.replace(/^!/, '^')}]`;
+      k = end;
+    } else source += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  try {
+    return new RegExp(`^${source}$`).test(name);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What a recursive delete of `abs` takes with it, when that is the project: the folder itself,
+ * everything in it (`*`), or `.git`, also by a pattern that matches it (`.g*`). Null when it
+ * is something else.
+ */
+function wholeProject(abs, roots) {
+  if (abs === roots.project) return 'the project folder';
+  const slash = abs.lastIndexOf('/');
+  if (abs.slice(0, slash) !== roots.project) return null;
+  const last = abs.slice(slash + 1);
+  if (last === '.git') return 'the repository itself';
+  if (!/[*?[]/.test(last)) return null;
+  if (/^(\*+|\*\.\*)$/.test(last)) return 'everything in the project folder';
+  return matchesPattern(last, '.git') ? 'a pattern that matches .git, the repository itself' : null;
+}
 
 // ---------- reading a command line ----------
 
@@ -635,6 +681,8 @@ function* leaves(words, dialect, depth = 0) {
     else if (dialect === 'powershell' && (first === '.' || first === '&')) rest.shift();
     else if (dialect === 'powershell' && first.startsWith(VAR) && /^[-+]?=$/.test(rest[1] ?? '')) {
       rest.splice(0, 2); // `$x = ...`: the command is what is assigned
+    } else if (depth > 0 && first === '--') {
+      rest.shift(); // `npm exec -- x`, `sudo -- x`: the command follows
     } else break;
   }
   if (rest.length === 0) return;
@@ -645,6 +693,8 @@ function* leaves(words, dialect, depth = 0) {
     yield { name, args, dialect };
     return;
   }
+  // `command -v x` and `command -V x` say where x is: they do not run it.
+  if (name === 'command' && args.slice(0, afterOptions(args)).some((arg) => /v/i.test(arg))) return;
   if (PREFIXES.has(name) || name === 'winpty') {
     yield* onward(args.slice(afterOptions(args, ['-u', '-n', '-g', '-a'])));
   } else if (name === 'env') {
@@ -662,7 +712,8 @@ function* leaves(words, dialect, depth = 0) {
     const script = powershellScript(args);
     if (script !== null) yield { script, dialect: 'powershell' };
   } else if (name === 'cmd') {
-    const at = args.findIndex((arg) => /^\/[ck]$/i.test(arg));
+    // Git Bash turns `/c` into a path, so there it is written `//c`.
+    const at = args.findIndex((arg) => /^\/{1,2}[ck]$/i.test(arg));
     if (at !== -1) yield { script: args.slice(at + 1).join(' '), dialect: 'cmd' };
   } else if (name === 'eval') {
     yield { script: args.join(' '), dialect: 'bash' };
@@ -1356,14 +1407,48 @@ function fileTargets(name, args, dialect) {
 
 const VERBS = { delete: 'deletes', move: 'moves', write: 'writes to' };
 
-/** The rules for one path a command line deletes, moves or writes. */
-function checkTarget(path, action, what, ctx, cwd) {
+/**
+ * Whether a delete takes a folder with everything below it: `rm -r`, `rm -R`, `rm --recursive`,
+ * `Remove-Item -Recurse` under any of its names, and `/s` on cmd.exe's `rd`, `rmdir`, `del` and
+ * `erase`.
+ */
+function deletesBelow(name, args, dialect) {
+  if (dialect === 'powershell' && (POWERSHELL_ALIASES[name] ?? name) === 'remove-item') {
+    return args.some((arg) => /^-r(e(c(u(r(se?)?)?)?)?)?(:|$)/i.test(arg));
+  }
+  if (name === 'rm') {
+    const end = args.indexOf('--');
+    return args
+      .slice(0, end === -1 ? args.length : end)
+      .some((arg) => isLong(arg, '--recursive') || hasShort(arg, 'r') || hasShort(arg, 'R'));
+  }
+  return ['rd', 'rmdir', 'del', 'erase'].includes(name) && args.some((arg) => /^\/s$/i.test(arg));
+}
+
+/**
+ * The rules for one path a command line deletes, moves or writes. `below` says that the
+ * command deletes folders with what is in them.
+ */
+function checkTarget(path, action, what, ctx, cwd, below = false) {
   const at = resolveTarget(path, ctx.roots, cwd, true);
   if (at.kind !== 'path') return null;
   if (placeOf(at.abs, ctx.roots) === 'outside') {
     return deny(
       'shell-outside',
       `${what} is blocked: it ${VERBS[action]} ${path}, which is outside the project folder and the temp folder. Work stays inside the two.`,
+    );
+  }
+  const whole = action === 'delete' && below ? wholeProject(at.abs, ctx.roots) : null;
+  if (whole !== null) {
+    return deny(
+      'root-delete',
+      `${what} is blocked: it deletes ${path} and all that is below it, which is ${whole}. Nothing brings back what was not pushed. Name the folders you mean.`,
+    );
+  }
+  if (inGitDir(at.abs, ctx.roots)) {
+    return deny(
+      'git-dir-write',
+      `${what} is blocked: it ${VERBS[action]} ${path}, and ${GIT_DIR_WHY}`,
     );
   }
   if (ctx.onRun && isProtected(at.abs, ctx.roots)) {
@@ -1420,6 +1505,24 @@ function checkUpload(name, args) {
   );
 }
 
+// ---------- another session ----------
+
+/** The package Claude Code is installed from, among the arguments of a command. */
+const CLAUDE_PACKAGE = /@anthropic-ai[\\/]claude-code/i;
+/** What `claude` only prints: these start no session. */
+const CLAUDE_PRINTS = new Set(['--version', '-v', '--help', '-h']);
+const SESSION_WHY =
+  'on a run/* branch a run does not start, install or update Claude Code from the shell: another session works outside this run, where nobody reviews what it does, and one started in a subfolder has no guard.';
+
+/** The rule of a run/* branch against a second session: `claude`, or its package by name. */
+function checkClaude(name, args) {
+  const program = /^claude(-code)?(\.ps1)?(@.*)?$/.test(name);
+  if (name === 'claude' && args.length === 1 && CLAUDE_PRINTS.has(args[0])) return null;
+  if (program) return deny('run-claude', `${name} is blocked: ${SESSION_WHY}`);
+  if (READS_TEXT.has(name) || !args.some((arg) => CLAUDE_PACKAGE.test(arg))) return null;
+  return deny('run-claude', `${name} with @anthropic-ai/claude-code is blocked: ${SESSION_WHY}`);
+}
+
 // ---------- one command line ----------
 
 const CHANGES_DIRECTORY = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl']);
@@ -1470,14 +1573,19 @@ function checkCommandLine(text, dialect, start, ctx, depth) {
       } else if (leaf.name === 'git') denied = checkGit(leaf.args, ctx, cwd);
       else {
         denied = checkUpload(leaf.name, leaf.args);
+        if (!denied && ctx.onRun) denied = checkClaude(leaf.name, leaf.args);
         const targets = denied ? [] : fileTargets(leaf.name, leaf.args, leaf.dialect);
+        // What the command names itself it deletes with all that is below, when it says so.
+        const below = deletesBelow(leaf.name, leaf.args, leaf.dialect);
+        for (const target of targets) target.below = below;
         const does = fileAction(leaf.name, leaf.dialect);
         // A delete or a move at the end of a pipe takes its files from what stands before it.
+        // Those may have been filtered on the way, so they are not judged as whole folders.
         if (!denied && before.length > 0 && (does === 'delete' || does === 'move')) {
           targets.push(...pipedTargets(does, before, dialect));
         }
-        for (const { path, action } of targets) {
-          denied = checkTarget(path, action, leaf.name, ctx, cwd);
+        for (const { path, action, below: whole } of targets) {
+          denied = checkTarget(path, action, leaf.name, ctx, cwd, whole === true);
           if (denied) break;
         }
       }
@@ -1503,6 +1611,9 @@ function checkFile(tool, input, ctx) {
       'file-outside',
       `${tool} of ${raw} is blocked: it is outside the project folder and the temp folder. Work stays inside the two.`,
     );
+  }
+  if (inGitDir(at.abs, ctx.roots)) {
+    return deny('git-dir-write', `${tool} of ${raw} is blocked: ${GIT_DIR_WHY}`);
   }
   if (ctx.onRun && isProtected(at.abs, ctx.roots)) {
     return deny('run-protected', `${tool} of ${raw} is blocked: ${PROTECTED_WHY}`);
