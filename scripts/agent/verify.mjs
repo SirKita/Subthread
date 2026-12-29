@@ -514,7 +514,10 @@ export async function main(argv) {
     summary.endedAt = new Date().toISOString();
     save();
   }
-  console.log(digest(summary, excerpts).join('\n'));
+  const lines = digest(summary, excerpts).join('\n');
+  // The digest stays with the run: review-prep.mjs hands it to the reviewer of a phase.
+  writeFileSync(resolve(dir, 'digest.txt'), lines + '\n');
+  console.log(lines);
   return summary.result === 'pass' ? 0 : 1;
 }
 
