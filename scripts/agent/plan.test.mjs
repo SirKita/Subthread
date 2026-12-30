@@ -1,6 +1,6 @@
 // scripts/agent/plan.mjs: how a plan is read and what makes a run refuse it, the checks
 // before a run from the facts they are given, and the plans this repository keeps (the
-// template, the drill's) read by the same rule.
+// template, the sample, the drill's) read by the same rule.
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -490,6 +490,14 @@ describe('the plans this repository keeps', () => {
     expect(template.problems).toEqual([]);
     expect(template.notes).toEqual([]);
     expect(template.phases.map((phase) => phase.type).sort()).toEqual([...PHASE_TYPES].sort());
+  });
+
+  it('the sample parses: two small phases', () => {
+    const sample = read('docs/plans/sample.md');
+    expect(sample.problems).toEqual([]);
+    expect(sample.notes).toEqual([]);
+    expect(sample.slug).toBe('sample');
+    expect(sample.phases).toHaveLength(2);
   });
 
   it('the plan of the drill parses: one feature phase of three items and four edge cases', () => {
