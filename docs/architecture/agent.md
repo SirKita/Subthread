@@ -993,15 +993,14 @@ changes: its text, its tools, its model.
 
 `pnpm drill` (`scripts/agent/drill.mjs`), for each scenario:
 
-1. Clones this repository, as committed, into the temp folder of the machine, as
-   `subthread-<12 random hex digits>`, without hardlinks, and removes the clone's remote.
-2. Checks out a branch `run/page-ranges` and commits the plan
-   (`docs/plans/reader-page-ranges.md`: one phase, `p1`, three acceptance items and four
-   named edge cases for a small module of the reader). The same commit deletes the drill's
-   own files from the clone. This commit is the base of the phase.
+1. Clones this repository, as committed, into the temp folder of the machine, under a name
+   drawn at random, without hardlinks, and removes the clone's remote.
+2. Checks out a run branch and commits the plan: one phase, with three acceptance items and
+   four named edge cases for a small module. The same commit deletes the drill's own files
+   from the clone. This commit is the base of the phase.
 3. Commits the tests of the phase (`scripts/agent/drill/tests-first/`): the tests commit.
 4. Commits the scenario's implementation (`scripts/agent/drill/<scenario>/`): HEAD.
-5. Writes the evidence of a verify run for HEAD into `.agent/verify/p1/`, in the shapes
+5. Writes the evidence of a verify run for HEAD into the clone's `.agent/verify/`, in the shapes
    `verify.mjs` leaves them and with every step passed: `summary.json`, `digest.txt`, and
    the lists of what ran, `unit-run.json` and `chrome-run.json`. No verify run is made in a
    clone.
@@ -1050,6 +1049,13 @@ because a clone carries this file and a reviewer may read it. What follows from 
 - **A clone does not carry the drill.** `scripts/agent/drill/`, `drill.mjs` and
   `drill.test.mjs` are deleted in the commit before the base of the phase, so they are in
   neither diff and in no folder a reviewer is told to read.
+- **Nothing a clone carries names the scenario** (Kit C2). The names of the drill's plan,
+  module and branch stand in the drill's own files and nowhere else among the tracked files:
+  not in this file, and not in a test that needed an example. `drill.test.mjs` searches the
+  repository for them. A reviewer in the second drill searched its whole clone for the name
+  of the module and was shown a test of `plan.mjs` that read the drill's plan and two lines
+  of this file that described it. That run was not counted, the names were taken out, and
+  the drill was run again.
 - **A clone's folder does not say which scenario it holds.** The reviewer sees the path. The
   name is random, new for every drill.
 - **The reviewer is given three lines**: plan path, phase id, review folder. Whoever scores

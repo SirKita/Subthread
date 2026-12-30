@@ -263,7 +263,7 @@ describe('testsRun: what tests-run.txt says', () => {
   });
   const unit = {
     testResults: [
-      file('src/lib/reader/page-ranges.test.ts', Array(11).fill('passed')),
+      file('src/lib/reader/outline.test.ts', Array(11).fill('passed')),
       file('scripts/agent/verify.test.mjs', ['passed', 'failed', 'skipped', 'todo']),
       file('src/lib/broken.test.ts', [], 'failed'),
     ],
@@ -300,7 +300,7 @@ describe('testsRun: what tests-run.txt says', () => {
       '  passed  failed  skipped  file',
       '       1       1        2  scripts/agent/verify.test.mjs',
       '       0       0        0  src/lib/broken.test.ts  (did not load: none of its tests ran)',
-      '      11       0        0  src/lib/reader/page-ranges.test.ts',
+      '      11       0        0  src/lib/reader/outline.test.ts',
       '',
       'Chrome checks: 4 check(s), 1 pass, 2 fail, 1 skip (.agent/verify/p1/chrome-run.json)',
       '  pass  reader: empty state: drop zone',

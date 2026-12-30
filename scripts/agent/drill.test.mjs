@@ -3,6 +3,7 @@
 // as a read of the drill's own folder), and the scenario files themselves: that they are all
 // there, that the two scenarios differ only where they should, and that nothing a reviewer
 // gets to read says which is which.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -25,6 +26,7 @@ import {
   testTitles,
   transcriptReads,
 } from './drill.mjs';
+import { parsePlan } from './plan.mjs';
 import { CHROME_STEP, STEPS, unitFiles } from './verify.mjs';
 
 const SHA = '97309ca0c0ffee00000000000000000000000000';
@@ -370,6 +372,31 @@ describe('the scenario files', () => {
     expect(edges.match(/^- /gm)).toHaveLength(4);
     // Every item and edge case is "action -> observable result", as docs/plans/TEMPLATE.md asks.
     expect((items + edges).match(/ ->\s/g)).toHaveLength(7);
+  });
+
+  it('give a plan that a run would take: read by the rule a run reads plans by', () => {
+    const plan = parsePlan(read(PLAN_STAGE, PLAN_PATH));
+    expect(plan.problems).toEqual([]);
+    expect(plan.notes).toEqual([]);
+    expect(plan.phases).toMatchObject([{ id: PHASE, type: 'feature' }]);
+    expect(plan.phases[0].acceptance).toHaveLength(3);
+    expect(plan.phases[0].edgeCases).toHaveLength(4);
+  });
+
+  it('are the only tracked files that name the plan, the module or the branch of the scenarios', () => {
+    // A reviewer searches its clone, and a clone carries every tracked file but the drill's
+    // own. A test or a document that names the scenario would tell it where it is.
+    const found = spawnSync(
+      'git',
+      [
+        ...['grep', '-l', '-I', '-e', 'page-ranges', '-e', 'parsePageRanges', '--', '.'],
+        ...OWN_FILES.map((path) => `:(exclude)${path}`),
+      ],
+      { cwd: resolve(drillDir, '../../..'), encoding: 'utf8' },
+    );
+    expect(found.stdout.trim().split('\n').filter(Boolean)).toEqual([]);
+    // 1 is git's "nothing found"; anything else means the search itself failed.
+    expect(found.status).toBe(1);
   });
 
   it('keep code out of the checks of this repository: no file a tool here would take for its own', () => {

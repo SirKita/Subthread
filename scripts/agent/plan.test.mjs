@@ -1,6 +1,6 @@
 // scripts/agent/plan.mjs: how a plan is read and what makes a run refuse it, the checks
 // before a run from the facts they are given, and the plans this repository keeps (the
-// template, the sample, the drill's) read by the same rule.
+// template, the sample) read by the same rule.
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,13 +19,13 @@ import {
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-const PLAN = `# Plan: page ranges for whole-document questions
+const PLAN = `# Plan: a word count for the find bar
 
-Slug: reader-page-ranges
+Slug: find-word-count
 
 ## Goal
 
-Read what a person types into a "Pages" field.
+Say how many words a query has.
 
 ## Out of scope
 
@@ -35,7 +35,7 @@ The field itself.
 
 - No new dependencies.
 
-## Phase p1: read a list of pages
+## Phase p1: count the words of a query
 
 Type: feature
 
@@ -43,14 +43,14 @@ A pure module.
 
 \`\`\`ts
 // ## Phase p9: a heading in a code block is text
-function parsePageRanges(text: string): PageRange[] | null;
+function countWords(text: string): number;
 \`\`\`
 
 ### Acceptance
 
-1. \`parsePageRanges\` is given a list -> it returns the ranges, sorted
-   and merged.
-2. A range reaches past the end -> it is cut.
+1. \`countWords\` is given a query -> it returns the words, counted
+   once each.
+2. A word is longer than the bar -> it is cut.
 
 ### Edge cases
 
@@ -99,10 +99,10 @@ describe('parseArgs', () => {
   });
 
   it('takes a slug to go on with', () => {
-    expect(parseArgs(['preflight', '--resume', 'reader-page-ranges'])).toEqual({
+    expect(parseArgs(['preflight', '--resume', 'find-word-count'])).toEqual({
       command: 'preflight',
       plan: null,
-      resume: 'reader-page-ranges',
+      resume: 'find-word-count',
     });
     expect(parseArgs(['preflight', '--resume']).error).toMatch(/needs a slug/);
     expect(parseArgs(['preflight', '--resume', 'a', 'b']).error).toMatch(/needs a slug/);
@@ -122,7 +122,7 @@ describe('parseArgs', () => {
 
 describe('isSlug: what names a run', () => {
   it('is lower-case letters, digits and single dashes', () => {
-    for (const slug of ['reader-page-ranges', 'p1', 'fix-2', 'a', '2027-01-find']) {
+    for (const slug of ['find-word-count', 'p1', 'fix-2', 'a', '2027-01-find']) {
       expect(isSlug(slug), slug).toBe(true);
     }
   });
@@ -152,16 +152,16 @@ describe('isSlug: what names a run', () => {
 describe('parsePlan: a plan as the run reads it', () => {
   it('reads the slug, the title and every phase with its type, items and edge cases', () => {
     expect(parsePlan(PLAN)).toEqual({
-      title: 'page ranges for whole-document questions',
-      slug: 'reader-page-ranges',
+      title: 'a word count for the find bar',
+      slug: 'find-word-count',
       phases: [
         {
           id: 'p1',
-          title: 'read a list of pages',
+          title: 'count the words of a query',
           type: 'feature',
           acceptance: [
-            '`parsePageRanges` is given a list -> it returns the ranges, sorted and merged.',
-            'A range reaches past the end -> it is cut.',
+            '`countWords` is given a query -> it returns the words, counted once each.',
+            'A word is longer than the bar -> it is cut.',
           ],
           edgeCases: ['Empty text -> `[]`.', 'Spaces -> ignored, wherever they stand.'],
         },
@@ -181,13 +181,13 @@ describe('parsePlan: a plan as the run reads it', () => {
 
   it('takes CRLF line ends, a slug or a type in backticks, and ids with dots and dashes', () => {
     const read = parsePlan(
-      PLAN.replace('Slug: reader-page-ranges', 'Slug: `reader-page-ranges`')
+      PLAN.replace('Slug: find-word-count', 'Slug: `find-word-count`')
         .replace('Type: feature', 'Type: `fix`')
         .replace('## Phase p1:', '## Phase 1.a-b:')
         .replace(/\n/g, '\r\n'),
     );
     expect(read.problems).toEqual([]);
-    expect(read.slug).toBe('reader-page-ranges');
+    expect(read.slug).toBe('find-word-count');
     expect(read.phases.map((phase) => [phase.id, phase.type])).toEqual([
       ['1.a-b', 'fix'],
       ['p2', 'test-maintenance'],
@@ -206,17 +206,17 @@ describe('parsePlan: a plan as the run reads it', () => {
   });
 
   it('refuses a plan without a slug, with two, or with one that cannot name a branch', () => {
-    expect(plan('Slug: reader-page-ranges\n', '').problems).toEqual([
+    expect(plan('Slug: find-word-count\n', '').problems).toEqual([
       'no "Slug: <slug>" line before the first phase',
     ]);
-    expect(plan('Slug: reader-page-ranges', 'Slug: a\n\nSlug: b').problems).toEqual([
+    expect(plan('Slug: find-word-count', 'Slug: a\n\nSlug: b').problems).toEqual([
       'more than one "Slug:" line',
     ]);
-    expect(plan('Slug: reader-page-ranges', 'Slug: Reader Ranges').problems).toEqual([
+    expect(plan('Slug: find-word-count', 'Slug: Reader Ranges').problems).toEqual([
       'slug "Reader Ranges": lower-case letters, digits and single dashes, 40 characters at most',
     ]);
     for (const reserved of RESERVED_SLUGS) {
-      expect(plan('Slug: reader-page-ranges', `Slug: ${reserved}`).problems).toEqual([
+      expect(plan('Slug: find-word-count', `Slug: ${reserved}`).problems).toEqual([
         `slug "${reserved}" is the name of a file docs/plans/ keeps for itself`,
       ]);
     }
@@ -224,7 +224,7 @@ describe('parsePlan: a plan as the run reads it', () => {
 
   it('does not take a "Slug:" line inside a phase for the slug of the plan', () => {
     const read = plan('Type: feature\n', 'Type: feature\n\nSlug: other\n');
-    expect(read.slug).toBe('reader-page-ranges');
+    expect(read.slug).toBe('find-word-count');
     expect(read.problems).toEqual([]);
   });
 
@@ -232,10 +232,10 @@ describe('parsePlan: a plan as the run reads it', () => {
     expect(parsePlan('# Plan: x\n\nSlug: x\n\n## Goal\n\nNothing.\n').problems).toEqual([
       'no "## Phase <id>: <title>" section',
     ]);
-    expect(plan('## Phase p1: read a list of pages', '## Phase one').problems).toEqual([
+    expect(plan('## Phase p1: count the words of a query', '## Phase one').problems).toEqual([
       '"## Phase one" is not "## Phase <id>: <title>"',
     ]);
-    expect(plan('## Phase p1: read', '## Phase p/1: read').problems).toEqual([
+    expect(plan('## Phase p1: count', '## Phase p/1: count').problems).toEqual([
       'phase id "p/1": letters, digits, dot, dash and underscore only',
     ]);
     expect(plan('## Phase p2: keep', '## Phase p1: keep').problems).toEqual([
@@ -297,7 +297,7 @@ describe('parsePlan: a plan as the run reads it', () => {
   });
 
   it('notes what the template asks for and a run can do without', () => {
-    const arrow = plan('A range reaches past the end -> it is cut.', 'A range is cut at the end.');
+    const arrow = plan('A word is longer than the bar -> it is cut.', 'A word is cut at the end.');
     expect(arrow.problems).toEqual([]);
     expect(arrow.notes).toEqual(['phase p1, acceptance item 2 has no "->" (action -> result)']);
     const tests = plan('## What Kita tests\n\n1. Open the reader.\n', '');
@@ -319,8 +319,8 @@ describe('parsePlan: a plan as the run reads it', () => {
 describe('planLines: what a dry run prints', () => {
   it('is a line per phase and PLAN OK', () => {
     expect(planLines(parsePlan(PLAN))).toEqual([
-      'plan reader-page-ranges: 2 phases: page ranges for whole-document questions',
-      '  p1  feature           2 acceptance items, 2 edge cases  read a list of pages',
+      'plan find-word-count: 2 phases: a word count for the find bar',
+      '  p1  feature           2 acceptance items, 2 edge cases  count the words of a query',
       '  p2  test-maintenance  1 acceptance item, no edge cases section  keep the fixtures small',
       'PLAN OK',
     ]);
@@ -329,12 +329,12 @@ describe('planLines: what a dry run prints', () => {
   it('lists the notes and the problems, and refuses', () => {
     const read = parsePlan(
       PLAN.replace('1. `pnpm fixtures` is run -> no fixture is larger than 200 kB.\n', '')
-        .replace('A range reaches past the end -> it is cut.', 'A range is cut.')
+        .replace('A word is longer than the bar -> it is cut.', 'A word is cut.')
         .replace('- Empty text -> `[]`.\n- Spaces -> ignored,\n  wherever they stand.', 'none'),
     );
     expect(planLines(read)).toEqual([
-      'plan reader-page-ranges: 2 phases: page ranges for whole-document questions',
-      '  p1  feature           2 acceptance items, edge cases: none  read a list of pages',
+      'plan find-word-count: 2 phases: a word count for the find bar',
+      '  p1  feature           2 acceptance items, edge cases: none  count the words of a query',
       '  p2  test-maintenance  0 acceptance items, no edge cases section  keep the fixtures small',
       'notes:',
       '  - phase p1, acceptance item 2 has no "->" (action -> result)',
@@ -359,7 +359,7 @@ describe('preflightChecks: what a run needs before it starts', () => {
   const TOP = 'C:/Users/kita/projects/subthread';
   const HEAD = 'b7b74bc92e44c8b4fd723e488da7fd750dda7256';
   const ready = {
-    slug: 'reader-page-ranges',
+    slug: 'find-word-count',
     windows: true,
     cwd: String.raw`c:\Users\kita\projects\subthread`,
     top: TOP,
@@ -385,8 +385,8 @@ describe('preflightChecks: what a run needs before it starts', () => {
       { ok: true, text: 'on main' },
       { ok: true, text: 'the tree is clean' },
       { ok: true, text: 'HEAD is origin/main (b7b74bc) after git fetch' },
-      { ok: true, text: 'no branch run/reader-page-ranges here' },
-      { ok: true, text: 'no branch run/reader-page-ranges on origin' },
+      { ok: true, text: 'no branch run/find-word-count here' },
+      { ok: true, text: 'no branch run/find-word-count on origin' },
     ]);
   });
 
@@ -430,13 +430,13 @@ describe('preflightChecks: what a run needs before it starts', () => {
 
   it('refuses when the run exists already, here or on origin, and points to --resume', () => {
     expect(failed({ localBranch: true })).toEqual([
-      'a branch run/reader-page-ranges exists here: to go on with that run, /run-plan --resume reader-page-ranges',
+      'a branch run/find-word-count exists here: to go on with that run, /run-plan --resume find-word-count',
     ]);
     expect(failed({ remoteBranch: true })).toEqual([
-      'a branch run/reader-page-ranges exists on origin: to go on with that run, /run-plan --resume reader-page-ranges',
+      'a branch run/find-word-count exists on origin: to go on with that run, /run-plan --resume find-word-count',
     ]);
     expect(failed({ remoteBranch: null })).toEqual([
-      'git ls-remote failed: whether origin has a branch run/reader-page-ranges is not known',
+      'git ls-remote failed: whether origin has a branch run/find-word-count is not known',
     ]);
   });
 
@@ -445,19 +445,19 @@ describe('preflightChecks: what a run needs before it starts', () => {
   });
 
   it('to go on with a run: the root, the plan, the run branch, a clean tree, the progress file', () => {
-    const going = { ...ready, resume: true, branch: 'run/reader-page-ranges', progress: true };
+    const going = { ...ready, resume: true, branch: 'run/find-word-count', progress: true };
     expect(preflightChecks(going)).toEqual([
       { ok: true, text: `the working folder is the repository root (${TOP})` },
       { ok: true, text: 'the plan parses: 2 phases' },
-      { ok: true, text: 'on run/reader-page-ranges' },
+      { ok: true, text: 'on run/find-word-count' },
       { ok: true, text: 'the tree is clean' },
-      { ok: true, text: 'the progress file is there (docs/plans/reader-page-ranges.progress.md)' },
+      { ok: true, text: 'the progress file is there (docs/plans/find-word-count.progress.md)' },
     ]);
     const wrong = preflightChecks({ ...going, branch: 'main', progress: false, dirty: ['?? x'] });
     expect(wrong.filter((check) => !check.ok).map((check) => check.text)).toEqual([
-      'on main, not on run/reader-page-ranges: git switch run/reader-page-ranges',
+      'on main, not on run/find-word-count: git switch run/find-word-count',
       'the tree is not clean: ?? x',
-      'no progress file docs/plans/reader-page-ranges.progress.md: there is no run to go on with',
+      'no progress file docs/plans/find-word-count.progress.md: there is no run to go on with',
     ]);
     // What only a new run needs is not asked: main, origin/main, no branch of that name.
     expect(preflightChecks({ ...going, fetched: false, localBranch: true })).toHaveLength(5);
@@ -470,8 +470,8 @@ describe('preflightLines', () => {
       { ok: true, text: 'on main' },
       { ok: false, text: 'the tree is not clean: ?? x' },
     ];
-    expect(preflightLines(checks, 'reader-page-ranges')).toEqual([
-      'preflight for run/reader-page-ranges',
+    expect(preflightLines(checks, 'find-word-count')).toEqual([
+      'preflight for run/find-word-count',
       '  ok    on main',
       '  FAIL  the tree is not clean: ?? x',
       'PREFLIGHT FAILED: 1 check. Nothing was changed.',
@@ -498,14 +498,5 @@ describe('the plans this repository keeps', () => {
     expect(sample.notes).toEqual([]);
     expect(sample.slug).toBe('sample');
     expect(sample.phases).toHaveLength(2);
-  });
-
-  it('the plan of the drill parses: one feature phase of three items and four edge cases', () => {
-    const drill = read('scripts/agent/drill/plan/docs/plans/reader-page-ranges.md');
-    expect(drill.problems).toEqual([]);
-    expect(drill.notes).toEqual([]);
-    expect(drill.phases).toMatchObject([{ id: 'p1', type: 'feature' }]);
-    expect(drill.phases[0].acceptance).toHaveLength(3);
-    expect(drill.phases[0].edgeCases).toHaveLength(4);
   });
 });
