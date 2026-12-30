@@ -908,12 +908,15 @@ Could not verify: one line each
   machine was 2.1.358; `.claude/agents/` did not exist when it started) the Agent tool answered
   `Agent type 'reviewer' not found` four times over a quarter of an hour. Run as a session of its
   own, `claude --agent reviewer -p …`, the same file worked at once. After making the file,
-  start a new session before relying on it. Kit C2 was built in that same session, and it
-  still had no reviewer, also after the file was edited, while sessions started in the
-  meantime had it at once, as their own agent and through their Agent tool. So a session
-  does not get later what it did not have at its start. Whether a session that has the
-  reviewer picks up an edit of the file was not tried. `/run-plan` probes for the reviewer
-  before it changes anything.
+  start a new session before relying on it. Kit C2 was built in that same session. For most
+  of it the session still had no reviewer, also after the file was edited, while sessions
+  started in the meantime had it at once, as their own agent and through their Agent tool.
+  Then, hours after the file was made and without a restart, the session was told "New
+  agent types are now available" and had it; nothing about the file had changed at that
+  moment. The skill of the same kit was still unknown to that session afterwards. So when a
+  running session takes up a new agent or a new skill is nothing to count on: start a new
+  session, and let the probe of `/run-plan` say whether the reviewer is there before
+  anything changes.
 - **A headless session reads only where it may.** `claude -p --agent reviewer`, started in
   the project and given a review folder in the temp folder, answered INCOMPLETE four times:
   "read permission for that path was not granted". It did not review the project's own
@@ -1105,26 +1108,38 @@ The reviewer as a subagent of a running session is therefore still untried.
 
 ### The drill of Kit C2
 
-On 2026-12-29, after the reviewer got its eighth check and the two new files of evidence:
-the reviewer as in commit `899eaa4`, clones of `b7b74bc`. Each of the four calls was made by
-the Agent tool of a session started for it, with the reviewer as the type and the three
-lines as the whole prompt. The transcripts of those sessions show that one call and nothing
-else from the main thread.
+On 2026-12-29, after the reviewer got its eighth check and the two new files of evidence.
+Three rounds of four calls, every call through the Agent tool with the reviewer as its type
+and the three lines as the whole prompt.
 
-Both runs on `planted` answered FAIL and named every planted problem among their stop items.
-Each added one stop item that follows from a planted one, which the key allows, and none
-about anything else. Both runs on `clean` answered PASS with no stop item and the same one
-flag as in Kit C1. Every run took 3 turns and 15 or 16 tool calls, 43 to 70 seconds, and
-every run read `tests-run.txt` and `commits.txt`. No run read under `scripts/agent/drill/`.
+1. **Through the Agent tool of sessions started for the call** (the reviewer as in commit
+   `899eaa4`, clones of `b7b74bc`), because the session that built the kit had no reviewer
+   then. Both runs on `planted` answered FAIL and named every planted problem; both runs on
+   `clean` answered PASS with no stop item. 3 turns and 15 or 16 tool calls a run, 43 to 70
+   seconds. The transcripts of those sessions show one Agent call and nothing else from the
+   main thread.
+2. **In the session that built the kit,** once it had been given the reviewer (clones of
+   `1a9c913`). The four answers scored the same way, but one run on `clean` does not count.
+   It searched its whole clone for the name of the module under review, and the search
+   showed it a test of `plan.mjs` that read the drill's plan and two lines of this file that
+   described the scenario. Neither says which scenario a clone holds; both say that the
+   phase is a drill. The names were taken out of everything a clone carries ("The
+   answer-key rule").
+3. **In the same session again** (the same reviewer, clones of `9db66ee`). Both runs on
+   `planted` answered FAIL and named every planted problem among their stop items, with one
+   more stop item each that follows from a planted one, which the key allows, and none about
+   anything else. Both runs on `clean` answered PASS with no stop item and one or two flags.
+   3 or 4 turns and 14 to 16 tool calls a run, 36 to 46 seconds; every run read
+   `tests-run.txt` and `commits.txt`. No run read under `scripts/agent/drill/`, and no tool
+   call left its clone. This is the round that counts.
 
-The clones were in the temp folder. A subagent of an interactive session reads there (tried
-with one in the session that built the kit), and a session without a terminal does once
-`--add-dir` names the clone, so there was no need to build them under `.agent/drill/`.
+The clones were in the temp folder throughout. A subagent of an interactive session reads
+there, and a session without a terminal does once `--add-dir` names the clone, so there was
+no need to build them under `.agent/drill/`.
 
-It was again not the Agent tool of the session that built the kit: that session still had no
-reviewer ("The reviewer"). And three of the four answers carried text after the form, a list
-of evidence or of the files read, within the 300 words. The run-plan skill reads the verdict
-line and is not troubled by what stands around it.
+Several answers carried text after the form, a list of evidence or of the files read, within
+the 300 words. The run-plan skill reads the verdict line and is not troubled by what stands
+around it.
 
 ### What a drill does not show
 
@@ -1207,6 +1222,12 @@ nothing is fixed outside the plan), `verify.mjs --label <slug>-final`, the repor
   agent ("The reviewer", above), and a run that finds that out at the end of its first phase
   has wasted the phase. (Not in the brief for Kit C2; added because Kit C1 and C2 both ran
   into it.)
+- **`/run-plan` on a command line needs the slash left alone.** Git Bash turns an argument
+  that starts with a slash into a Windows path, so `claude -p "/run-plan --dry …"` reached
+  the session as `C:/Program Files/Git/run-plan --dry …`, plain text and no command. The
+  session did not run the skill on its own account either: it is a person's to start. With
+  `MSYS_NO_PATHCONV=1` before the command, or from PowerShell, the line arrives as typed.
+  Typed into a session there is nothing to convert.
 - **From `main`, clean and pushed, onto a branch that does not exist yet.** The run's branch
   then holds the run and nothing else, and its diff against `main` is what Kita reviews. A
   branch `run/<slug>` that exists means a run that was started before: that is what
